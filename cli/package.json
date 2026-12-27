@@ -1,0 +1,24 @@
+{
+  "name": "wzai-next",
+  "version": "1.0.0",
+  "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for wzai-next",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "wzai": "bin/wzai.mjs",
+    "wzai-next": "bin/wzai.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "start": "node bin/wzai.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check bin/wzai.mjs && node --check src/cli.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "wzai-next-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "wzai Bot × Maisaka Agent workspace",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "wzai": "node cli/bin/wzai.mjs",
+    "init": "node cli/bin/wzai.mjs init",
+    "start": "node cli/bin/wzai.mjs start",
+    "doctor": "node cli/bin/wzai.mjs doctor",
+    "cli:test": "npm --prefix cli test",
+    "cli:check": "npm --prefix cli run check",
+    "docs:install": "npm --prefix docs install --no-audit --no-fund",
+    "docs:dev": "npm --prefix docs run dev",
+    "docs:build": "npm --prefix docs run build",
+    "docs:preview": "npm --prefix docs run preview",
+    "verify": "python scripts/verify_all.py --test-timeout 300s",
+    "verify:fast": "python scripts/verify_all.py --fast"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
