@@ -126,10 +126,69 @@ test('help/version and unknown command behavior', () => {
   assert.match(help.stdout, /wzai start/)
   const version = run(['--version'])
   assert.equal(version.status, 0)
-  assert.match(version.stdout, /wzai-next CLI v/)
+  assert.match(version.stdout, /wzai CLI v/)
+  assert.match(version.stdout, /npmjs\.com\/package\/wzai/)
   const unknown = run(['no-such-command'])
   assert.equal(unknown.status, 2)
   assert.match(unknown.stderr + unknown.stdout, /未知命令/)
+})
+
+test('npm package wzai is self-contained and works outside the repository', () => {
+  const packDir = tmpDir()
+  const npmExec = process.env.npm_execpath
+  const pack = npmExec && npmExec.endsWith('.js')
+    ? spawnSync(process.execPath, [npmExec, 'pack', '--pack-destination', packDir], {
+      cwd: cliRoot, encoding: 'utf8', timeout: 60000,
+    })
+    : spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['pack', '--pack-destination', packDir], {
+      cwd: cliRoot, encoding: 'utf8', timeout: 60000, shell: process.platform === 'win32',
+    })
+  assert.equal(pack.status, 0, `${pack.error?.message || ''}\n${pack.stderr || ''}${pack.stdout || ''}`)
+  const tgzName = fs.readdirSync(packDir).find((f) => f.endsWith('.tgz'))
+  assert.ok(tgzName, 'npm pack should produce a tarball')
+  assert.match(tgzName, /^wzai-\d+\.\d+\.\d+.*\.tgz$/)
+
+  const installDir = tmpDir()
+  const extracted = spawnSync('tar', ['-xzf', path.join(packDir, tgzName), '-C', installDir], { encoding: 'utf8' })
+  assert.equal(extracted.status, 0, extracted.stderr)
+  const pkgRoot = path.join(installDir, 'node_modules', 'wzai')
+  fs.mkdirSync(path.dirname(pkgRoot), { recursive: true })
+  fs.renameSync(path.join(installDir, 'package'), pkgRoot)
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'))
+  assert.equal(pkg.name, 'wzai')
+  assert.equal(pkg.bin.wzai, 'bin/wzai.mjs')
+  assert.equal(fs.existsSync(path.join(pkgRoot, 'templates', 'maisaka', 'bot_config.toml')), true)
+  assert.equal(fs.existsSync(path.join(pkgRoot, 'resources', 'prompts')), true)
+  assert.equal(fs.existsSync(path.join(pkgRoot, 'resources', 'locales')), true)
+  assert.equal(fs.existsSync(path.join(pkgRoot, 'LICENSE')), true)
+
+  const env = { ...process.env }
+  delete env.WZAI_REPO_ROOT
+  delete env.WZAI_DEPLOY_DIR
+  const deployDir = tmpDir()
+  const cli = path.join(pkgRoot, 'bin', 'wzai.mjs')
+  const init = spawnSync(process.execPath, [
+    cli, 'init', '--yes', '--dir', deployDir, '--provider', 'ollama',
+    '--model', 'qwen2.5:7b', '--adapter', 'stdin', '--bot-port', '18090', '--human-port', '18011',
+  ], { cwd: installDir, encoding: 'utf8', env, timeout: 20000 })
+  assert.equal(init.status, 0, init.stderr + init.stdout)
+  assert.match(init.stdout, /wzai start/)
+  assert.doesNotMatch(init.stdout, /node cli\/bin\/wzai\.mjs start/)
+
+  const doctor = spawnSync(process.execPath, [cli, 'doctor', deployDir], {
+    cwd: installDir, encoding: 'utf8', env, timeout: 20000,
+  })
+  assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout)
+  assert.match(doctor.stdout, /npm 模式/)
+  assert.match(doctor.stdout, /资源目录（prompts\/locales）/)
+  assert.match(doctor.stdout, /一切就绪/)
+
+  const show = spawnSync(process.execPath, [cli, 'config', 'show', deployDir], {
+    cwd: installDir, encoding: 'utf8', env, timeout: 20000,
+  })
+  assert.equal(show.status, 0, show.stderr + show.stdout)
+  assert.match(show.stdout, /qwen2\.5:7b/)
 })
 
 test('validate reports missing deployment and placeholder api key', () => {

@@ -1,20 +1,48 @@
 {
-  "name": "wzai-next",
+  "name": "wzai",
   "version": "1.0.0",
   "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for wzai-next",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "The Shop",
   "type": "module",
+  "homepage": "https://wzaidev.github.io/wzai/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wzaidev/wzai.git",
+    "directory": "cli"
+  },
+  "bugs": {
+    "url": "https://github.com/wzaidev/wzai/issues"
+  },
+  "keywords": [
+    "wzai",
+    "wzai-next",
+    "maisaka",
+    "agent",
+    "ai",
+    "chatbot",
+    "cli",
+    "onebot"
+  ],
   "bin": {
-    "wzai": "bin/wzai.mjs",
-    "wzai-next": "bin/wzai.mjs"
+    "wzai": "bin/wzai.mjs"
   },
   "files": [
     "bin",
     "src",
+    "templates",
+    "resources",
+    "LICENSE",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "scripts": {
     "start": "node bin/wzai.mjs",
+    "prepack": "node scripts/prepack.mjs",
+    "postpack": "node scripts/postpack.mjs",
     "test": "node --test test/*.test.mjs",
     "check": "node --check bin/wzai.mjs && node --check src/cli.mjs"
   },

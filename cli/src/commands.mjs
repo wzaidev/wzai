@@ -4,6 +4,7 @@ import net from 'node:net'
 import readline from 'node:readline/promises'
 import { spawn, spawnSync } from 'node:child_process'
 import { stdin as processStdin, stdout as processStdout } from 'node:process'
+import { fileURLToPath } from 'node:url'
 import {
   CLI_VERSION, DEFAULT_BOT_PORT, DEFAULT_HUMAN_PORT, META_FILE, PROVIDERS,
 } from './constants.mjs'
@@ -11,6 +12,7 @@ import {
   detectMode, generateProject, loadMeta, modelConfigPath, botConfigPath, quickSyntaxCheck, readConfigSummary, validateProject,
 } from './config.mjs'
 import { askYesNo, collectWizardOptions } from './wizard.mjs'
+import { ensureReleaseRuntime, runtimeBinaryPath } from './release.mjs'
 import {
   childEnv, copyTree, dirExists, ensureDir, exeName, fileExists, hasFlag, maskSecret, readText,
   resolveDeployDir, resolveProjectRoot, resourceDir, writeText,
@@ -23,9 +25,21 @@ const warn = (s) => `! ${s}`
 function requireRoot() {
   const root = resolveProjectRoot()
   if (!root) {
-    throw new Error('未找到 wzai-next 项目根目录。请在仓库或发布包根目录运行，或设置 WZAI_REPO_ROOT。')
+    throw new Error(
+      '未找到 wzai 运行目录（模板/资源）。请在源码仓库、发布包或 npm 安装的 wzai 包内运行，或设置 WZAI_REPO_ROOT。',
+    )
   }
   return root
+}
+
+/** 源码仓库/发布包用 node cli/bin/wzai.mjs；npm 全局安装用 wzai。 */
+function invocationPrefix(root) {
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const entry = process.argv[1] ? path.resolve(process.argv[1]) : ''
+  if (root && path.resolve(root) === pkgRoot && !fileExists(path.join(root, 'wzai', 'go.mod'))) {
+    if (entry.toLowerCase().startsWith(path.join(pkgRoot, 'bin').toLowerCase())) return 'wzai'
+  }
+  return 'node cli/bin/wzai.mjs'
 }
 
 function deployFromArgs(positionals, root, flags = {}) {
@@ -84,10 +98,12 @@ export async function runInit(parsed, options = {}) {
   } else if (meta.humanWebui) {
     console.log(`   Agent WebUI:    http://127.0.0.1:${meta.humanPort}`)
   }
+  const cli = invocationPrefix(root)
+  const target = flags.dir || positionals[0]
   console.log('\n下一步：')
-  console.log(`  node cli/bin/wzai.mjs start${positionals[0] ? ` ${positionals[0]}` : ''}`)
-  console.log('  或直接运行  npm start')
-  console.log('  修改配置后可运行  node cli/bin/wzai.mjs config show')
+  console.log(`  ${cli} start${target ? ` ${target}` : ''}`)
+  if (cli === 'node cli/bin/wzai.mjs') console.log('  或直接运行  npm start')
+  console.log(`  修改配置后可运行  ${cli} config show`)
   return 0
 }
 
@@ -125,7 +141,7 @@ function maxGoSourceMtime(dir, rootSkip = new Set()) {
   return latest
 }
 
-export function ensureBinary(root, { moduleDir, pkg, baseName, flags = {}, force = false, quiet = false, rootSkip = [] }) {
+export async function ensureBinary(root, { moduleDir, pkg, baseName, flags = {}, force = false, quiet = false, rootSkip = [] }) {
   const binPath = path.join(root, 'bin', exeName(baseName))
   const { modulePath, hasSource } = moduleInvocation(root, moduleDir)
   const rebuild = force || hasFlag(flags, 'rebuild')
@@ -139,7 +155,11 @@ export function ensureBinary(root, { moduleDir, pkg, baseName, flags = {}, force
   }
   if (!hasSource) {
     if (fileExists(binPath)) return binPath
-    throw new Error(`未找到 ${baseName} 源码模块（${modulePath}），且没有预编译二进制（${binPath}）。请使用源码仓库或完整发布包。`)
+    // npm 安装包：首次启动自动下载对应版本的 GitHub Release 预编译运行时。
+    const runtimeRoot = await ensureReleaseRuntime({ quiet })
+    const runtimeBin = path.join(runtimeRoot, 'bin', exeName(baseName))
+    if (fileExists(runtimeBin)) return runtimeBin
+    throw new Error(`发布包运行时缺少 ${baseName}：${runtimeBin}`)
   }
   const goCheck = spawnSync('go', ['version'], { encoding: 'utf8' })
   if (goCheck.status !== 0) {
@@ -157,10 +177,10 @@ export function ensureBinary(root, { moduleDir, pkg, baseName, flags = {}, force
   return binPath
 }
 
-export function buildBinaries(root, flags = {}, { quiet = false } = {}) {
+export async function buildBinaries(root, flags = {}, { quiet = false } = {}) {
   const outputs = []
-  outputs.push(ensureBinary(root, { moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai-bot', flags, quiet }))
-  outputs.push(ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'maisaka', flags, quiet, rootSkip: [] }))
+  outputs.push(await ensureBinary(root, { moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai-bot', flags, quiet }))
+  outputs.push(await ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'maisaka', flags, quiet, rootSkip: [] }))
   return outputs
 }
 
@@ -194,9 +214,9 @@ export async function runStart(parsed) {
   const mode = validation.mode
   let binPath
   if (mode === 'bot') {
-    binPath = ensureBinary(root, { moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai-bot', flags, quiet: flags.quiet })
+    binPath = await ensureBinary(root, { moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai-bot', flags, quiet: flags.quiet })
   } else {
-    binPath = ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'maisaka', flags, quiet: flags.quiet })
+    binPath = await ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'maisaka', flags, quiet: flags.quiet })
   }
 
   const envExtra = {}
@@ -295,16 +315,23 @@ export async function runDoctor(parsed) {
 
   if (root) {
     console.log(ok(`项目根目录：${root}`))
-    const go = spawnSync('go', ['version'], { encoding: 'utf8' })
-    if (go.status === 0) console.log(ok(go.stdout.trim()))
-    else if (fileExists(path.join(root, 'bin', exeName('wzai-bot'))) || fileExists(path.join(root, 'bin', exeName('maisaka')))) {
-      console.log(ok('使用发布包预编译二进制（无需 Go 工具链）'))
+    const hasSource = fileExists(path.join(root, 'wzai', 'go.mod')) || fileExists(path.join(root, 'go.mod'))
+    const hasBundled = fileExists(path.join(root, 'bin', exeName('wzai-bot'))) || fileExists(path.join(root, 'bin', exeName('maisaka')))
+    if (hasSource || hasBundled) {
+      const go = spawnSync('go', ['version'], { encoding: 'utf8' })
+      if (go.status === 0) console.log(ok(go.stdout.trim()))
+      else if (hasBundled) console.log(ok('使用发布包预编译二进制（无需 Go 工具链）'))
+      else {
+        warnings.push('未检测到 Go 工具链：从源码启动需要 Go 1.26+')
+        console.log(warn(warnings.at(-1)))
+      }
     } else {
-      warnings.push('未检测到 Go 工具链：从源码启动需要 Go 1.26+')
-      console.log(warn(warnings.at(-1)))
+      const cached = fileExists(runtimeBinaryPath('wzai-bot')) || fileExists(runtimeBinaryPath('maisaka'))
+      if (cached) console.log(ok('npm 模式：已缓存预编译运行时（无需 Go 工具链）'))
+      else console.log(ok('npm 模式：首次 start 会自动下载对应版本的预编译运行时（无需 Go 工具链）'))
     }
   } else {
-    problems.push('未找到 wzai-next 项目根目录（请设置 WZAI_REPO_ROOT 或在仓库根目录运行）')
+    problems.push('未找到 wzai 运行目录（请在源码仓库/发布包内运行，或设置 WZAI_REPO_ROOT）')
     console.log(fail(problems.at(-1)))
   }
 
@@ -323,11 +350,15 @@ export async function runDoctor(parsed) {
       const res = resourceDir(root, validation.mode)
       if (res) console.log(ok(`资源目录（prompts/locales）：${res}`))
       else warnings.push('未找到 prompts/locales 资源目录，WebUI/提示词可能无法加载')
-      const bin = validation.mode === 'bot'
-        ? path.join(root, 'bin', exeName('wzai-bot'))
-        : path.join(root, 'bin', exeName('maisaka'))
+      const baseName = validation.mode === 'bot' ? 'wzai-bot' : 'maisaka'
+      const bin = path.join(root, 'bin', exeName(baseName))
+      const sourceMod = validation.mode === 'bot' ? fileExists(path.join(root, 'wzai', 'go.mod')) : fileExists(path.join(root, 'go.mod'))
       if (fileExists(bin)) console.log(ok(`已编译二进制：${bin}`))
-      else console.log(warn('尚未编译二进制，首次 start 时会自动编译'))
+      else if (!sourceMod) {
+        const cached = runtimeBinaryPath(baseName)
+        if (fileExists(cached)) console.log(ok(`已缓存预编译运行时：${cached}`))
+        else console.log(warn('npm 模式：首次 start 时会自动下载对应版本的预编译运行时'))
+      } else console.log(warn('尚未编译二进制，首次 start 时会自动编译'))
     }
     if (validation.mode === 'bot' && summary?.webui !== false) {
       const free = await canListen('127.0.0.1', summary.botPort)
@@ -342,7 +373,7 @@ export async function runDoctor(parsed) {
   } else {
     problems.push(`未初始化部署目录：${deployDir}`)
     console.log(warn(problems.at(-1)))
-    console.log('  运行 node cli/bin/wzai.mjs init 开始开箱向导。')
+    console.log(`  运行 ${invocationPrefix(root)} init 开始开箱向导。`)
   }
   console.log('')
   if (problems.length > 0) {
@@ -402,8 +433,11 @@ export async function runConfig(parsed) {
 
 export async function runBuild(parsed) {
   const root = requireRoot()
+  if (!fileExists(path.join(root, 'wzai', 'go.mod')) || !fileExists(path.join(root, 'go.mod'))) {
+    throw new Error('当前目录不包含 Go 源码（npm 安装包仅提供运行时下载）；请在源码仓库或发布包中运行 wzai build。')
+  }
   const { flags } = parsed
-  const binPaths = buildBinaries(root, flags)
+  const binPaths = await buildBinaries(root, flags)
   for (const p of binPaths) console.log(ok(`构建完成：${p}`))
   if (hasFlag(flags, 'frontend', 'all')) {
     const feDir = path.join(root, 'frontend')
@@ -448,13 +482,14 @@ export async function runDocs(parsed) {
 }
 
 export function printVersion() {
-  console.log(`wzai-next CLI v${CLI_VERSION}`)
-  console.log('GitHub: https://github.com/wzaidev/wzai-next')
-  console.log('Docs:   https://wzaidev.github.io/wzai-next/')
+  console.log(`wzai CLI v${CLI_VERSION}`)
+  console.log('npm:    https://www.npmjs.com/package/wzai')
+  console.log('GitHub: https://github.com/wzaidev/wzai')
+  console.log('Docs:   https://wzaidev.github.io/wzai/')
 }
 
 export function printHelp() {
-  console.log(`wzai-next v${CLI_VERSION} — wzai / Maisaka 开箱即用 CLI
+  console.log(`wzai CLI v${CLI_VERSION} — wzai / Maisaka 开箱即用 CLI
 
 用法:
   wzai init [部署目录] [选项]       交互式向导：生成配置与部署目录（默认 .wzai）
@@ -464,8 +499,8 @@ export function printHelp() {
   wzai config validate [部署目录]   校验配置文件
   wzai config edit [部署目录]       用系统编辑器打开模型配置
   wzai config wizard [部署目录]     重新运行配置向导（覆盖现有配置）
-  wzai build [--rebuild] [--frontend]  编译 Go 二进制（可选构建并同步 WebUI）
-  wzai docs [dev|build|preview]     启动 / 构建 VitePress 文档
+  wzai build [--rebuild] [--frontend]  编译 Go 二进制（仅源码仓库/完整发布包）
+  wzai docs [dev|build|preview]     启动 / 构建 VitePress 文档（仅源码仓库）
   wzai version | help               版本与帮助
 
 常用 init 选项（非交互开箱）:
@@ -485,14 +520,16 @@ export function printHelp() {
   --force, -f                   覆盖已有部署配置
 
 示例:
-  # 一行非交互初始化 + 启动（DeepSeek + 本地控制台）
-  node cli/bin/wzai.mjs init --yes --provider deepseek --api-key sk-xxx
-  node cli/bin/wzai.mjs start
+  # npm 全局安装后
+  npm install -g wzai
+  wzai init --yes --provider deepseek --api-key sk-xxx
+  wzai start
 
-  # 交互式向导
+  # 或免安装直接运行
+  npx wzai init
+
+  # 从源码仓库运行
   npm run wzai -- init
-
-  # 交互向导 + 直接启动（首次运行自动引导）
   npm start
 `)
 }

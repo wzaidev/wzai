@@ -9,6 +9,10 @@ docs/node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 cli/node_modules/
+cli/templates/
+cli/resources/
+cli/LICENSE
+cli/*.tgz
 bin/
 wzai/bin/
 *.exe

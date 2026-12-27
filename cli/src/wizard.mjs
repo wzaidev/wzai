@@ -51,7 +51,7 @@ export async function collectWizardOptions({
       mode = 'bot'
     }
     if (!nonInteractive) {
-      console.log('\n=== wzai-next 开箱即用向导 ===')
+      console.log('\n=== wzai 开箱即用向导 ===')
       console.log('只需回答几个问题，向导会自动生成可直接运行的配置。')
       const modeIdx = await askChoice(rl, '① 选择运行模式', [
         { label: '完整模式（推荐）：wzai Bot + Human Agent + 双 WebUI' },
