@@ -1,0 +1,96 @@
+# 常见问题排查
+
+## 先运行诊断
+
+```bash
+node cli/bin/wzai.mjs doctor
+```
+
+它会列出环境、配置文件、资源目录、二进制和端口问题，并区分「阻塞错误」与「警告」。
+
+## 启动报错「未找到部署配置」
+
+```text
+未找到部署配置：...。请先运行 wzai init，或直接运行 wzai init --yes。
+```
+
+说明当前目录和 `.wzai/` 下都没有配置。执行：
+
+```bash
+node cli/bin/wzai.mjs init
+# 或直接使用预置参数
+node cli/bin/wzai.mjs init --yes --provider deepseek --api-key sk-xxx
+```
+
+## 模型不回复 / 报 401、模型不存在
+
+- 检查 `model_config.toml` 的 `api_key` 是否仍为 `your-api-key`；
+- 检查 `base_url` 与 `model_identifier` 是否匹配服务商；
+- 使用 `wzai config show` 确认脱敏后的配置，或 `wzai config edit` 修改。
+
+Ollama 本地模式需要先启动 Ollama 并拉取对应模型：
+
+```bash
+ollama pull qwen2.5:7b
+```
+
+## 端口占用
+
+默认端口：
+
+- wzai WebUI：`127.0.0.1:8080`（被占用时框架会自动选择空闲端口，日志会打印实际地址）
+- Human Agent WebUI：`127.0.0.1:8010`
+
+修改方式：
+
+```bash
+node cli/bin/wzai.mjs init --force --human-port 8011 --bot-port 8081
+```
+
+或直接编辑 `wzai.yaml` 的 `plugin_configs.webui.addr` 与 `human/config/bot_config.toml` 的 `[http] port`。
+
+## 控制台输入后没有管理员权限
+
+`stdin` 适配器产生的用户 ID 固定为 `stdin`。请确保 `wzai.yaml` 中：
+
+```yaml
+owners:
+  - "stdin"
+```
+
+向导在 `--adapter stdin` 模式下会自动这样配置。
+
+## OneBot v11 连不上
+
+- 正向 WS（`protocol: ws`）：wzai 会主动连接 `host:port`，请确认 NapCat / Lagrange 已开启正向 WS 服务且 token 一致；
+- 反向 WS（`protocol: ws-reverse`）：wzai 在本机监听配置端口（默认 3001，路径 `/onebot`），请在 OneBot 实现里填写对应反向 WS 地址。
+
+## 命令 `go` 找不到 / 编译失败
+
+- 从源码启动需要 Go 1.26+，并确保 `go` 在 PATH 中；
+- 仅使用 GitHub Releases 发布包时无需 Go；
+- 网络受限时可设置 Go 代理：
+
+  ```bash
+  go env -w GOPROXY=https://goproxy.cn,direct
+  go env -w GOSUMDB=sum.golang.google.cn
+  ```
+
+## 文档构建失败
+
+```bash
+wzai docs build
+# 或手动
+cd docs
+npm install
+npm run build
+```
+
+## 需要完全重置部署目录
+
+部署数据在 `.wzai/`（或你指定的目录），删除后重新初始化即可；如需保留记忆/数据库请先备份 `data/` 与 `human/data/`。
+
+```bash
+# 示例：自定义部署目录
+node cli/bin/wzai.mjs init --force --dir ./my-wzai
+```

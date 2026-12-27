@@ -1,0 +1,107 @@
+# 五分钟快速开始
+
+目标：不写一行配置，从零到能在控制台和 AI 对话。
+
+## 1. 运行开箱向导
+
+在仓库根目录执行：
+
+```bash
+npm run wzai -- init
+```
+
+向导会依次询问：
+
+1. **运行模式**：完整模式（wzai Bot + Human Agent）或仅 Maisaka 核心；
+2. **模型服务商**：DeepSeek / OpenAI / OpenRouter / SiliconFlow / Ollama（本地）/ 自定义；
+3. **API Key** 与模型名称（可留空稍后填写）；
+4. **消息接入方式**（仅完整模式）：本地控制台 `stdin`、OneBot v11 正向 WS、反向 WS；
+5. **Bot 昵称**、**管理员 QQ**、是否启用 WebUI。
+
+完成后会在 `.wzai/` 生成完整部署目录。
+
+## 2. 启动
+
+```bash
+npm start
+# 等价于 node cli/bin/wzai.mjs start
+```
+
+首次启动会自动执行 `go build`（约数秒），随后进入运行：
+
+- 完整模式：`wzai` 框架 WebUI 默认 `http://127.0.0.1:8080`，Human Agent WebUI 默认 `http://127.0.0.1:8010`；
+- `stdin` 模式：直接在终端输入消息回车即可与 Bot 对话，`Ctrl+C` 退出；
+- OneBot v11 模式：按向导提示先在 NapCat / Lagrange 中配置对应 WS 地址与端口。
+
+## 3. 非交互初始化（一键脚本/CI/分享给朋友）
+
+```bash
+node cli/bin/wzai.mjs init --yes \
+  --provider deepseek \
+  --api-key sk-你的Key \
+  --model deepseek-chat \
+  --adapter stdin \
+  --nickname 小助手
+
+node cli/bin/wzai.mjs start
+```
+
+其他服务商示例：
+
+```bash
+# Ollama 本地模型（无需 API Key）
+node cli/bin/wzai.mjs init --yes --provider ollama --model qwen2.5:7b
+
+# OpenAI
+node cli/bin/wzai.mjs init --yes --provider openai --api-key sk-xxx --model gpt-4o-mini
+
+# 仅核心模式
+node cli/bin/wzai.mjs init --yes --mode core --provider deepseek --api-key sk-xxx
+```
+
+## 4. 检查配置
+
+```bash
+node cli/bin/wzai.mjs doctor
+
+# 查看当前配置（API Key 会脱敏）
+node cli/bin/wzai.mjs config show
+
+# 校验配置
+node cli/bin/wzai.mjs config validate
+```
+
+## 5. 修改配置
+
+- 查看并编辑模型配置：
+
+  ```bash
+  node cli/bin/wzai.mjs config edit
+  ```
+
+  该命令会用 `$EDITOR`（Windows 默认记事本）打开 `model_config.toml`，修改 `api_key`、`base_url`、模型名称后保存，运行中的服务支持热重载。
+
+- 重新运行完整向导：
+
+  ```bash
+  node cli/bin/wzai.mjs config wizard
+  ```
+
+- 直接编辑文件也可以：
+  - 完整模式：
+    - `<部署目录>/human/config/model_config.toml`
+    - `<部署目录>/human/config/bot_config.toml`
+    - `<部署目录>/wzai.yaml`
+  - 核心模式：
+    - `<部署目录>/config/model_config.toml`
+    - `<部署目录>/config/bot_config.toml`
+
+## 常见首次使用问题
+
+**启动后没有回复？** 先运行 `wzai doctor`，确认 API Key 不是占位符 `your-api-key`；再查看模型服务商是否可访问。
+
+**端口被占用？** 重新执行 `wzai init --force` 并指定 `--human-port 8011 --bot-port 8081`，或者直接编辑配置。
+
+**控制台里管理员命令没反应？** `stdin` 模式用户 ID 固定为 `stdin`，向导已默认把 `stdin` 设为 owner；如果手动改过 `wzai.yaml`，请确认 `owners` 包含 `stdin`。
+
+更多见 [配置指南](/guide/configuration) 与 [常见问题排查](/troubleshooting)。

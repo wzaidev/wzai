@@ -1,0 +1,104 @@
+# wzai CLI 命令参考
+
+CLI 位于 `cli/bin/wzai.mjs`，零运行时依赖，可通过以下任意方式执行：
+
+```bash
+node cli/bin/wzai.mjs <命令> [选项]     # 源码仓库或发布包内直接运行
+npm run wzai -- <命令> [选项]           # 仓库根目录 npm scripts
+npm start                               # 等价于 wzai start（未初始化会进入向导）
+```
+
+安装为本地命令（可选，在仓库根目录执行 `npm link ./cli`，之后可直接用 `wzai`）。
+
+## `wzai init`（别名 `onboard`）
+
+交互式生成部署目录与全部配置：
+
+```bash
+wzai init [部署目录]
+```
+
+默认部署目录为 `.wzai/`（在仓库根）或当前目录下的 `.wzai/`。
+
+非交互模式（`--yes` 或非 TTY 环境）：
+
+```bash
+wzai init --yes --provider deepseek --api-key sk-xxx --model deepseek-chat
+```
+
+常用选项：
+
+| 选项 | 说明 |
+| --- | --- |
+| `--dir <目录>` | 指定部署目录（等价于位置参数） |
+| `--mode bot\|core` | `bot` = wzai Bot + Human Agent（默认）；`core` = 仅 Maisaka 核心 |
+| `--provider` | `deepseek` / `openai` / `openrouter` / `siliconflow` / `ollama` / `custom` |
+| `--api-key <KEY>` | 模型服务 API Key（Ollama 可省略） |
+| `--model <模型>` | 模型名称 |
+| `--base-url <URL>` | 覆盖服务商默认 Base URL |
+| `--adapter` | `stdin` / `onebot11-ws` / `onebot11-reverse` |
+| `--owner <ID>` | 主人/管理员 QQ（stdin 模式固定为 `stdin`） |
+| `--nickname <昵称>` | Bot 昵称 |
+| `--ws-host` / `--ws-port` / `--ws-token` / `--ws-path` | OneBot v11 连接参数 |
+| `--human-port <端口>` | Human Agent WebUI 端口（默认 8010） |
+| `--bot-port <端口>` | wzai WebUI 端口（默认 8080） |
+| `--no-webui` / `--no-human-webui` | 关闭对应 WebUI |
+| `--force`, `-f` | 覆盖已有部署配置 |
+| `--yes`, `-y` | 全部使用默认值/给定选项，不进入交互提问 |
+
+## `wzai start`（别名 `run`）
+
+```bash
+wzai start [部署目录] [--rebuild] [--quiet]
+```
+
+行为：
+
+1. 未初始化时：交互终端会自动进入向导；非交互环境会提示先运行 `wzai init`；
+2. 校验部署配置（缺失文件会报错并退出；占位符 API Key 会给出警告）；
+3. 按需编译 Go 二进制到 `bin/`：
+   - 完整模式：`wzai/cmd/wzai` → `bin/wzai-bot(.exe)`
+   - 核心模式：根模块 `cmd/maibot` → `bin/maisaka(.exe)`
+4. 自动设置 `WZAI_RESOURCE_DIR` 与 `WZAI_INSTANCE_DIR`，在部署目录启动；
+5. `Ctrl+C` 转发给子进程并等待退出；`--rebuild` 强制重新编译。
+
+## `wzai doctor`（别名 `check`）
+
+```bash
+wzai doctor [部署目录]
+```
+
+检查 Node.js 版本、Go 工具链、项目根目录、部署配置完整性、TOML 语法、资源目录、二进制是否存在以及 WebUI 端口占用情况。退出码 1 表示存在阻塞问题，警告不会阻止启动。
+
+## `wzai config`
+
+```bash
+wzai config show [部署目录]       # 配置摘要（API Key 脱敏）
+wzai config validate [部署目录]   # 校验配置
+wzai config edit [部署目录]       # 用编辑器打开 model_config.toml
+wzai config path [部署目录]       # 输出 model_config.toml 路径
+wzai config wizard [部署目录]     # 重新运行配置向导
+```
+
+## `wzai build`
+
+```bash
+wzai build                 # 编译 wzai-bot 与 maisaka 到 bin/
+wzai build --rebuild       # 强制重新编译
+wzai build --frontend      # 额外用 pnpm 构建 WebUI 前端并同步到 wzai/webui_dist
+wzai build --all           # 两者都做
+```
+
+## `wzai docs`
+
+```bash
+wzai docs dev              # 启动本地文档开发服务器
+wzai docs build            # 构建静态文档到 docs/.vitepress/dist
+wzai docs preview          # 预览构建产物
+```
+
+首次运行会自动在 `docs/` 下执行 `npm install` 安装 VitePress。
+
+## `wzai version` / `wzai help`
+
+查看 CLI 版本与完整帮助。
