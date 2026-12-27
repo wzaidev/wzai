@@ -3,7 +3,7 @@ import { stdin as processStdin, stdout as processStdout } from 'node:process'
 import {
   DEFAULT_BOT_PORT, DEFAULT_HUMAN_PORT, DEFAULT_NICKNAME, DEFAULT_OWNER, PLACEHOLDER_API_KEY, PROVIDERS,
 } from './constants.mjs'
-import { normalizeAdapter, normalizeMode } from './config.mjs'
+import { normalizeAdapter } from './config.mjs'
 import { hasFlag } from './util.mjs'
 
 function ask(rl, question, defaultValue = '') {
@@ -45,26 +45,17 @@ export async function collectWizardOptions({
   const rl = nonInteractive ? null : readline.createInterface({ input, output })
 
   try {
-    let mode = normalizeMode(flags.mode || (flags.core ? 'core' : hasFlag(flags, 'core') ? 'core' : ''))
-    if (!mode) {
-      if (flags.mode) throw new Error(`不支持的模式：${flags.mode}（可选 bot / core）`)
-      mode = 'bot'
-    }
     if (!nonInteractive) {
       console.log('\n=== wzai 开箱即用向导 ===')
       console.log('只需回答几个问题，向导会自动生成可直接运行的配置。')
-      const modeIdx = await askChoice(rl, '① 选择运行模式', [
-        { label: '完整模式（推荐）：wzai Bot + Human Agent + 双 WebUI' },
-        { label: '仅 wzai 核心（Agent，无 IM Bot 适配器）' },
-      ], mode === 'core' ? 1 : 0)
-      mode = modeIdx === 1 ? 'core' : 'bot'
+      console.log('部署统一使用 wzai 运行时（默认启动 wzai Bot + Human Agent，Agent 核心已内嵌）。')
     }
 
     const providerKeys = Object.keys(PROVIDERS)
     let providerKey = String(flags.provider || 'deepseek').toLowerCase()
     if (!PROVIDERS[providerKey]) throw new Error(`不支持的模型服务商：${flags.provider}`)
     if (!nonInteractive) {
-      const idx = await askChoice(rl, '② 选择模型服务商', providerKeys.map((k) => ({ label: PROVIDERS[k].label })),
+      const idx = await askChoice(rl, '① 选择模型服务商', providerKeys.map((k) => ({ label: PROVIDERS[k].label })),
         Math.max(0, providerKeys.indexOf(providerKey)))
       providerKey = providerKeys[idx]
     }
@@ -79,7 +70,7 @@ export async function collectWizardOptions({
       }
       if (providerKey === 'custom' || flags.model !== undefined) {
         model = await ask(rl, '模型名称（model_identifier）', model || 'your-model')
-      } else if (!nonInteractive) {
+      } else {
         model = await ask(rl, `模型名称（回车使用 ${preset.model}）`, preset.model)
       }
     }
@@ -106,14 +97,14 @@ export async function collectWizardOptions({
     let wsToken = flags['ws-token'] || ''
     let wsPath = flags['ws-path'] || '/onebot'
 
-    if (mode === 'bot' && !nonInteractive) {
-      const adapterIdx = await askChoice(rl, '③ 选择消息接入方式', [
+    if (!nonInteractive) {
+      const adapterIdx = await askChoice(rl, '② 选择消息接入方式', [
         { label: '本地控制台 stdin（最快体验，输入一行即对话）' },
         { label: 'OneBot v11 正向 WebSocket（wzai 连接 NapCat / Lagrange 等）' },
         { label: 'OneBot v11 反向 WebSocket（OneBot 实现连接 wzai）' },
       ], ['stdin', 'onebot11-ws', 'onebot11-reverse'].indexOf(adapter))
       adapter = ['stdin', 'onebot11-ws', 'onebot11-reverse'][adapterIdx]
-      nickname = await ask(rl, '④ Bot 昵称', nickname)
+      nickname = await ask(rl, '③ Bot 昵称', nickname)
       if (adapter === 'stdin') {
         owner = await ask(rl, '管理员 ID（控制台模式固定为 stdin）', 'stdin')
         if (owner !== 'stdin') owner = 'stdin'
@@ -124,7 +115,7 @@ export async function collectWizardOptions({
         wsToken = await ask(rl, 'OneBot access token（可留空）', wsToken)
         if (adapter === 'onebot11-reverse') wsPath = await ask(rl, '反向 WS 路径', wsPath)
       }
-    } else if (mode === 'bot') {
+    } else {
       if (!owner) owner = adapter === 'stdin' ? 'stdin' : DEFAULT_OWNER
       if (adapter === 'stdin') owner = 'stdin'
     }
@@ -133,9 +124,9 @@ export async function collectWizardOptions({
     let humanWebui = true
     let botPort = Number(flags['bot-port'] || DEFAULT_BOT_PORT)
     let humanPort = Number(flags['human-port'] || DEFAULT_HUMAN_PORT)
-    if (mode === 'bot' && !nonInteractive) {
-      webui = await askYesNo(rl, '⑤ 启用 wzai WebUI（默认 http://127.0.0.1:' + botPort + '）', true)
-      humanWebui = await askYesNo(rl, '启用 Human Agent WebUI（默认 http://127.0.0.1:' + humanPort + '）', true)
+    if (!nonInteractive) {
+      webui = await askYesNo(rl, '④ 启用 wzai WebUI（默认 http://127.0.0.1:' + botPort + '）', true)
+      humanWebui = await askYesNo(rl, '⑤ 启用 Human Agent WebUI（默认 http://127.0.0.1:' + humanPort + '）', true)
     }
     if (flags['no-human-webui']) humanWebui = false
     if (!Number.isInteger(botPort) || botPort <= 0 || botPort > 65535) botPort = DEFAULT_BOT_PORT
@@ -145,7 +136,7 @@ export async function collectWizardOptions({
     else if (!owner) owner = DEFAULT_OWNER
 
     return {
-      mode,
+      mode: 'wzai',
       provider: providerKey,
       providerName: defaultProviderName,
       baseUrl,

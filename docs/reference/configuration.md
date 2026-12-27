@@ -2,6 +2,8 @@
 
 ## `model_config.toml`
 
+统一部署位于 `<部署目录>/config/model_config.toml`（旧 bot 布局位于 `human/config/model_config.toml`）。
+
 ### `[[api_providers]]`
 
 | 字段 | 说明 |
@@ -33,6 +35,8 @@
 
 ## `bot_config.toml` 常用段
 
+统一部署位于 `<部署目录>/config/bot_config.toml`（旧 bot 布局位于 `human/config/bot_config.toml`）。
+
 | 段 | 说明 |
 | --- | --- |
 | `[bot]` | 昵称、平台、账号 |
@@ -56,13 +60,13 @@
 | `dedup` | 跨适配器/账号去重 |
 | `adapters` | 适配器实例配置（`stdin`、`onebotv11` 等） |
 | `plugin_configs.webui` | wzai WebUI 开关与监听地址（默认 `:8080`） |
-| `plugin_configs.human` | Human Agent 插件开关、实例目录、WebUI、管理员 operators |
+| `plugin_configs.human` | Human Agent 插件开关、实例目录（统一布局为 `"."`）、WebUI、管理员 operators |
 
 ## 环境变量
 
 | 变量 | 说明 |
 | --- | --- |
-| `WZAI_INSTANCE_DIR` | Agent 实例目录（`config/data/logs`） |
+| `WZAI_INSTANCE_DIR` | Agent 实例目录（`config/data/logs`）；CLI 仅在启动旧 core 布局时注入 |
 | `WZAI_RESOURCE_DIR` | prompts / locales 资源目录 |
 | `WZAI_REPO_ROOT` | CLI 项目根目录 |
 | `WZAI_DEPLOY_DIR` | CLI 默认部署目录 |

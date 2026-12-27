@@ -3,7 +3,7 @@ layout: home
 hero:
   name: wzai
   text: 开箱即用的智能聊天与自主 Agent 运行时
-  tagline: wzai Bot × wzai Agent · 一条命令完成配置、启动和诊断
+  tagline: wzai Bot + Human Agent + 内嵌 Agent 核心 · 一条命令完成配置、启动和诊断
   image:
     src: /logo.svg
     alt: wzai
@@ -20,10 +20,10 @@ hero:
 features:
   - icon: 🧭
     title: 开箱即用向导
-    details: 交互式选择运行模式、模型服务商、接入方式，自动生成可运行配置，不再手写一长串 TOML/YAML。
+    details: 交互式选择模型服务商与接入方式，自动生成统一部署目录，不再手写一长串 TOML/YAML。
   - icon: 🤖
-    title: 双运行时
-    details: 完整模式包含 wzai Bot + Human Agent；也可以只用 wzai Agent 核心。
+    title: 单一运行时
+    details: 单个 wzai 二进制默认启动 wzai Bot + Human Agent，Agent 核心已内嵌；需要时也可用 wzai core run 直接运行核心。
   - icon: ⚡
     title: 统一 CLI
     details: init / start / doctor / config / build / docs，一个命令搞定配置校验、编译和启动。
@@ -43,10 +43,10 @@ features:
 ::: code-group
 
 ```bash [npm 安装（推荐）]
-# npm 包名：wzai，零运行时依赖
+# npm 包名：@wzai/cli，零运行时依赖
 npm install -g @wzai/cli
 
-# 交互向导：生成 .wzai/ 全部配置
+# 交互向导：生成 .wzai/ 统一部署目录
 wzai init
 
 # 启动（首次自动下载对应版本的预编译运行时，无需 Go）
@@ -65,7 +65,7 @@ wzai start
 # 向导会询问几个问题并生成 .wzai/
 npm run wzai -- init
 
-# 启动（首次自动编译 Go 二进制，需要 Go 1.26+）
+# 启动（首次自动编译 wzai 到 bin/wzai，需要 Go 1.26+）
 npm start
 ```
 
@@ -77,11 +77,11 @@ npm start
 
 | 目录 | 说明 |
 | --- | --- |
-| `wzai/` | wzai Bot 主模块：IM 适配器、插件、WebUI、Human Agent 插件 |
-| `internal/`、`pkg/`、`cmd/maibot/` | wzai Agent 核心模块（与 `wzai/internal` 同步的镜像） |
+| `wzai/` | wzai 主模块：IM 适配器、插件、WebUI、Human Agent 与内嵌 Agent 核心 |
+| `internal/`、`pkg/`、`cmd/` | 根 Go 模块（Agent 核心镜像与旧入口，由 `wzai/` 同步） |
 | `frontend/` | Vben WebUI 前端源码 |
-| `cli/` | 开箱即用 CLI（npm 包 `wzai`，Node.js / ESM，零运行时依赖） |
-| `templates/` | 各模式默认配置模板 |
+| `cli/` | 开箱即用 CLI（npm 包 `@wzai/cli`，Node.js / ESM，零运行时依赖） |
+| `templates/` | 统一部署目录的默认配置模板 |
 | `docs/` | 你正在阅读的 VitePress 文档站 |
 
 详细说明见 [项目简介](/guide/introduction) 与 [仓库结构与开发](/development)。

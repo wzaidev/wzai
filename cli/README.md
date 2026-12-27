@@ -13,11 +13,13 @@ npx @wzai/cli init
 ## 快速开始
 
 ```bash
-wzai init          # 交互式向导，生成 .wzai/ 部署目录
-wzai start         # 校验配置并启动；npm 安装版首次会下载预编译运行时
+wzai init          # 交互式向导，生成统一的 .wzai/ 部署目录
+wzai start         # 校验配置并启动 wzai 运行时（Bot + Human Agent）；npm 安装版首次会下载预编译运行时
 wzai doctor        # 环境 / 配置 / 端口诊断
 wzai config show   # 查看配置（API Key 脱敏）
 ```
+
+统一部署目录只包含一套配置：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/chat/*.json`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。运行时只有单个二进制 `bin/wzai`：默认启动 Bot + Human Agent，`bin/wzai core run` 可直接运行内嵌 Agent 核心；旧 bot / core 部署布局仍可被自动识别并兼容启动。`--mode` 已不再需要（传入旧参数会被忽略，仍生成统一布局）。
 
 源码仓库用法：
 

@@ -7,10 +7,24 @@ import {
   copyTree, dirExists, ensureDir, fileExists, readText, templatePath, tomlString, writeText, yamlString,
 } from './util.mjs'
 
+/** 部署布局：新统一布局 + 两种旧布局（只读兼容）。 */
+export const LAYOUT = {
+  UNIFIED: 'unified',
+  LEGACY_BOT: 'legacy-bot',
+  LEGACY_CORE: 'legacy-core',
+}
+
+export function layoutLabel(layout) {
+  if (layout === LAYOUT.UNIFIED) return 'wzai（统一布局：Bot + Human Agent）'
+  if (layout === LAYOUT.LEGACY_BOT) return '旧 bot 布局（兼容：human/config）'
+  if (layout === LAYOUT.LEGACY_CORE) return '旧 core 布局（兼容：config 根目录）'
+  return '未知'
+}
+
+/** 旧接口兼容：所有模式现在都归一为统一运行时 wzai。 */
 export function normalizeMode(mode) {
-  const m = String(mode || 'bot').toLowerCase()
-  if (m === 'full' || m === 'all' || m === 'wzai' || m === 'bot') return 'bot'
-  if (m === 'core' || m === 'agent') return 'core'
+  const m = String(mode || 'wzai').toLowerCase()
+  if (['wzai', 'unified', 'bot', 'core', 'full', 'all', 'agent'].includes(m)) return 'wzai'
   return null
 }
 
@@ -185,7 +199,7 @@ export function renderWzaiYaml(options) {
   lines.push(
     '  human:',
     '    enabled: true',
-    '    instance_dir: human',
+    '    instance_dir: "."',
     `    disable_webui: ${options.humanWebui ? 'false' : 'true'}`,
     '    ignore_self: true',
     '    fetch_images: true',
@@ -197,10 +211,8 @@ export function renderWzaiYaml(options) {
   return `${lines.join('\n')}\n`
 }
 
-/** Generate a complete deployment directory from templates. */
+/** Generate a complete unified deployment directory from templates. */
 export function generateProject(root, deployDir, options) {
-  const mode = normalizeMode(options.mode)
-  if (!mode) throw new Error(`不支持的模式：${options.mode}`)
   const adapter = normalizeAdapter(options.adapter || 'stdin')
   if (!adapter) throw new Error(`不支持的适配器：${options.adapter}`)
 
@@ -214,52 +226,37 @@ export function generateProject(root, deployDir, options) {
   const webui = options.webui !== false
   const nickname = options.nickname || '小助手'
 
-  if (mode === 'bot') {
-    const yaml = renderWzaiYaml({
-      ...options, adapter, nickname, webui, humanWebui, botPort, owner: options.owner,
-    })
-    writeText(path.join(deployDir, 'wzai.yaml'), yaml)
-    ensureDir(path.join(deployDir, 'config'))
-    copyTree(templatePath(root, 'wzai', 'config', 'chat'), path.join(deployDir, 'config', 'chat'))
-    copyTree(templatePath(root, 'wzai', 'config', 'core'), path.join(deployDir, 'config', 'core'))
-    const botText = patchBotConfig(readText(tplBot), {
-      nickname,
-      platform: adapter === 'stdin' ? 'stdin' : 'onebotv11',
-      qqAccount: options.qqAccount || '',
-      host: '127.0.0.1',
-      humanPort,
-    })
-    writeText(path.join(deployDir, 'human', 'config', 'bot_config.toml'), botText)
-    writeText(path.join(deployDir, 'human', 'config', 'model_config.toml'), renderModelConfig({
-      ...options, provider: options.provider, model: options.model, baseUrl: options.baseUrl, apiKey: options.apiKey,
-    }))
-    for (const d of ['human/data', 'human/logs', 'data', 'logs', 'plugins', 'plugins_ext']) {
-      ensureDir(path.join(deployDir, d))
-    }
-  } else {
-    writeText(path.join(deployDir, 'config', 'bot_config.toml'), patchBotConfig(readText(tplBot), {
-      nickname,
-      platform: '',
-      qqAccount: '',
-      host: '127.0.0.1',
-      humanPort,
-    }))
-    writeText(path.join(deployDir, 'config', 'model_config.toml'), renderModelConfig({
-      ...options, provider: options.provider, model: options.model, baseUrl: options.baseUrl, apiKey: options.apiKey,
-    }))
-    for (const d of ['data', 'logs']) ensureDir(path.join(deployDir, d))
+  const yaml = renderWzaiYaml({
+    ...options, adapter, nickname, webui, humanWebui, botPort, owner: options.owner,
+  })
+  writeText(path.join(deployDir, 'wzai.yaml'), yaml)
+  ensureDir(path.join(deployDir, 'config'))
+  copyTree(templatePath(root, 'wzai', 'config', 'chat'), path.join(deployDir, 'config', 'chat'))
+  copyTree(templatePath(root, 'wzai', 'config', 'core'), path.join(deployDir, 'config', 'core'))
+  writeText(path.join(deployDir, 'config', 'bot_config.toml'), patchBotConfig(readText(tplBot), {
+    nickname,
+    platform: adapter === 'stdin' ? 'stdin' : 'onebotv11',
+    qqAccount: options.qqAccount || '',
+    host: '127.0.0.1',
+    humanPort,
+  }))
+  writeText(path.join(deployDir, 'config', 'model_config.toml'), renderModelConfig({
+    ...options, provider: options.provider, model: options.model, baseUrl: options.baseUrl, apiKey: options.apiKey,
+  }))
+  for (const d of ['data', 'logs', 'plugins', 'plugins_ext']) {
+    ensureDir(path.join(deployDir, d))
   }
 
   const meta = {
-    schema: 1,
+    schema: 2,
     cliVersion: CLI_VERSION,
-    mode,
+    mode: 'wzai',
     provider: options.provider || 'deepseek',
     model: options.model || PROVIDERS[options.provider || 'deepseek']?.model || '',
-    adapter: mode === 'bot' ? adapter : '',
+    adapter,
     owner: options.owner || '',
     webui,
-    humanWebui: mode === 'bot' && humanWebui,
+    humanWebui,
     botPort,
     humanPort,
     createdAt: new Date().toISOString(),
@@ -280,29 +277,70 @@ export function loadMeta(deployDir) {
   return null
 }
 
-export function detectMode(deployDir) {
+export function parseHumanInstanceDir(yamlText) {
+  const humanSection = String(yamlText || '').split(/^\s{2}human:\s*$/m)[1]?.split(/^\s{0,2}\S/m)[0] || ''
+  const m = humanSection.match(/^\s*instance_dir:\s*["']?([^"'\s#]+)["']?/m)
+    || String(yamlText || '').match(/^\s*instance_dir:\s*["']?([^"'\s#]+)["']?/m)
+  return m ? m[1] : ''
+}
+
+/**
+ * 识别部署布局：
+ * - unified：新统一布局（meta schema 2 / mode wzai，或 wzai.yaml instance_dir "." + 根 config）
+ * - legacy-bot：旧 bot 布局（human/config + wzai.yaml instance_dir human，或 meta schema 1 mode bot）
+ * - legacy-core：旧 core 布局（无 wzai.yaml，只有根 config/bot_config.toml + model_config.toml）
+ */
+export function detectLayout(deployDir) {
   const meta = loadMeta(deployDir)
-  if (meta?.mode) return meta.mode
-  if (fileExists(path.join(deployDir, 'wzai.yaml'))) return 'bot'
-  if (fileExists(path.join(deployDir, 'config', 'bot_config.toml'))) return 'core'
+  if (meta && (Number(meta.schema) >= 2 || meta.mode === 'wzai' || meta.mode === 'unified')) {
+    return LAYOUT.UNIFIED
+  }
+  const yamlPath = path.join(deployDir, 'wzai.yaml')
+  const hasYaml = fileExists(yamlPath)
+  const rootBot = fileExists(path.join(deployDir, 'config', 'bot_config.toml'))
+  const humanBot = fileExists(path.join(deployDir, 'human', 'config', 'bot_config.toml'))
+
+  if (hasYaml) {
+    const instanceDir = parseHumanInstanceDir(readText(yamlPath))
+    if (humanBot && !rootBot) return LAYOUT.LEGACY_BOT
+    if (rootBot && (instanceDir === '.' || !humanBot)) return LAYOUT.UNIFIED
+    if (instanceDir === 'human' || humanBot) return LAYOUT.LEGACY_BOT
+    if (rootBot) return LAYOUT.UNIFIED
+    return instanceDir === 'human' ? LAYOUT.LEGACY_BOT : LAYOUT.UNIFIED
+  }
+  if (meta?.mode === 'core' || rootBot) return LAYOUT.LEGACY_CORE
+  if (humanBot || meta?.mode === 'bot') return LAYOUT.LEGACY_BOT
   return null
 }
 
-export function modelConfigPath(deployDir, mode) {
-  return mode === 'bot'
-    ? path.join(deployDir, 'human', 'config', 'model_config.toml')
-    : path.join(deployDir, 'config', 'model_config.toml')
+/** 兼容旧接口：返回逻辑模式名（wzai / bot / core）。 */
+export function detectMode(deployDir) {
+  const layout = detectLayout(deployDir)
+  if (!layout) return null
+  if (layout === LAYOUT.UNIFIED) return 'wzai'
+  if (layout === LAYOUT.LEGACY_BOT) return 'bot'
+  return 'core'
 }
 
-export function botConfigPath(deployDir, mode) {
-  return mode === 'bot'
-    ? path.join(deployDir, 'human', 'config', 'bot_config.toml')
-    : path.join(deployDir, 'config', 'bot_config.toml')
+export function configDirPath(deployDir, layout = detectLayout(deployDir)) {
+  return layout === LAYOUT.LEGACY_BOT
+    ? path.join(deployDir, 'human', 'config')
+    : path.join(deployDir, 'config')
+}
+
+export function modelConfigPath(deployDir, layout = detectLayout(deployDir)) {
+  return path.join(configDirPath(deployDir, layout), 'model_config.toml')
+}
+
+export function botConfigPath(deployDir, layout = detectLayout(deployDir)) {
+  return path.join(configDirPath(deployDir, layout), 'bot_config.toml')
 }
 
 export function readConfigSummary(deployDir) {
-  const mode = detectMode(deployDir)
+  const layout = detectLayout(deployDir)
+  const mode = layout === LAYOUT.UNIFIED ? 'wzai' : layout === LAYOUT.LEGACY_BOT ? 'bot' : layout === LAYOUT.LEGACY_CORE ? 'core' : null
   const summary = {
+    layout,
     mode,
     deployDir,
     meta: loadMeta(deployDir),
@@ -316,8 +354,8 @@ export function readConfigSummary(deployDir) {
     botPort: DEFAULT_BOT_PORT,
     humanPort: DEFAULT_HUMAN_PORT,
   }
-  if (!mode) return summary
-  const mPath = modelConfigPath(deployDir, mode)
+  if (!layout) return summary
+  const mPath = modelConfigPath(deployDir, layout)
   if (fileExists(mPath)) {
     summary.files.push(mPath)
     const text = readText(mPath)
@@ -333,7 +371,7 @@ export function readConfigSummary(deployDir) {
     const modelMatch = modelsSection.match(/^\s*name\s*=\s*["']([^"']*)["']/m)
     summary.model = modelMatch ? modelMatch[1] : ''
   }
-  const bPath = botConfigPath(deployDir, mode)
+  const bPath = botConfigPath(deployDir, layout)
   if (fileExists(bPath)) {
     summary.files.push(bPath)
     const text = readText(bPath)
@@ -343,16 +381,14 @@ export function readConfigSummary(deployDir) {
     const port = httpSection.match(/^\s*port\s*=\s*(\d+)/m)
     if (port) summary.humanPort = Number(port[1])
   }
-  if (mode === 'bot') {
-    const yamlPath = path.join(deployDir, 'wzai.yaml')
-    if (fileExists(yamlPath)) {
-      summary.files.push(yamlPath)
-      const yml = readText(yamlPath)
-      const addr = yml.match(/addr:\s*["']?([^"'\n]+)["']?/)
-      if (addr) {
-        const portMatch = addr[1].match(/:(\d+)$/)
-        if (portMatch) summary.botPort = Number(portMatch[1])
-      }
+  const yamlPath = path.join(deployDir, 'wzai.yaml')
+  if (layout !== LAYOUT.LEGACY_CORE && fileExists(yamlPath)) {
+    summary.files.push(yamlPath)
+    const yml = readText(yamlPath)
+    const addr = yml.match(/addr:\s*["']?([^"'\n]+)["']?/)
+    if (addr) {
+      const portMatch = addr[1].match(/:(\d+)$/)
+      if (portMatch) summary.botPort = Number(portMatch[1])
     }
   }
   return summary
@@ -361,39 +397,41 @@ export function readConfigSummary(deployDir) {
 export function validateProject(deployDir) {
   const errors = []
   const warnings = []
-  const mode = detectMode(deployDir)
-  if (!mode) {
+  const layout = detectLayout(deployDir)
+  if (!layout) {
     errors.push(`未找到部署配置：${deployDir}，请先运行 wzai init`)
-    return { ok: false, mode: null, errors, warnings, summary: null }
+    return { ok: false, layout: null, mode: null, errors, warnings, summary: null }
   }
-  for (const f of [
-    modelConfigPath(deployDir, mode),
-    botConfigPath(deployDir, mode),
-    ...(mode === 'bot' ? [path.join(deployDir, 'wzai.yaml')] : []),
-  ]) {
+  const required = [modelConfigPath(deployDir, layout), botConfigPath(deployDir, layout)]
+  if (layout !== LAYOUT.LEGACY_CORE) required.push(path.join(deployDir, 'wzai.yaml'))
+  for (const f of required) {
     if (!fileExists(f)) errors.push(`缺少配置文件：${f}`)
   }
-  if (mode === 'bot') {
+  if (layout === LAYOUT.UNIFIED || layout === LAYOUT.LEGACY_BOT) {
     for (const name of ['base.json', 'groups.json', 'personalization.json', 'settings.json']) {
       const f = path.join(deployDir, 'config', 'chat', name)
       if (!fileExists(f)) warnings.push(`缺少聊天插件默认配置：${f}`)
     }
   }
+  if (layout === LAYOUT.UNIFIED) {
+    const ac = path.join(deployDir, 'config', 'core', 'access-control.json')
+    if (!fileExists(ac)) warnings.push(`缺少核心访问控制默认配置：${ac}`)
+  }
   const summary = readConfigSummary(deployDir)
   if (summary.apiKeyPlaceholder) {
-    warnings.push(`API Key 仍是占位符（your-api-key），请编辑 ${modelConfigPath(deployDir, mode)} 或在 WebUI 中配置`)
+    warnings.push(`API Key 仍是占位符（your-api-key），请编辑 ${modelConfigPath(deployDir, layout)} 或在 WebUI 中配置`)
   }
   if (!summary.model) warnings.push('model_config.toml 未解析到模型名称')
   if (!summary.nickname) errors.push('bot_config.toml 缺少 bot.nickname')
-  return { ok: errors.length === 0, mode, errors, warnings, summary }
+  return { ok: errors.length === 0, layout, mode: layout === LAYOUT.UNIFIED ? 'wzai' : layout === LAYOUT.LEGACY_BOT ? 'bot' : 'core', errors, warnings, summary }
 }
 
 /** Minimal TOML/YAML sanity check for the files generated by the wizard. */
 export function quickSyntaxCheck(deployDir) {
   const problems = []
-  const mode = detectMode(deployDir)
-  if (!mode) return problems
-  for (const f of [modelConfigPath(deployDir, mode), botConfigPath(deployDir, mode)]) {
+  const layout = detectLayout(deployDir)
+  if (!layout) return problems
+  for (const f of [modelConfigPath(deployDir, layout), botConfigPath(deployDir, layout)]) {
     if (!fileExists(f)) continue
     const text = readText(f)
     const opens = (text.match(/\[/g) || []).length
@@ -401,7 +439,7 @@ export function quickSyntaxCheck(deployDir) {
     if (opens !== closes) problems.push(`TOML 方括号不配对：${f}`)
     if (/[\u0000]/.test(text)) problems.push(`配置文件包含 NUL 字符：${f}`)
   }
-  if (mode === 'bot') {
+  if (layout !== LAYOUT.LEGACY_CORE) {
     const y = path.join(deployDir, 'wzai.yaml')
     if (fileExists(y) && /\t/.test(readText(y))) problems.push(`wzai.yaml 包含制表符（YAML 不允许）：${y}`)
   }

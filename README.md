@@ -5,7 +5,7 @@
 <h1 align="center">wzai</h1>
 
 <p align="center">
-  <strong>wzai Bot + wzai Agent：开箱即用的聊天机器人与自主 Agent 运行时</strong>
+  <strong>wzai 统一运行时：开箱即用的聊天机器人（wzai Bot + Human Agent）与自主 Agent</strong>
 </p>
 
 <p align="center">
@@ -55,21 +55,20 @@ wzai start
 
 # 本地 Ollama，无需 API Key
 wzai init --yes --provider ollama --model qwen2.5:7b
-
-# 仅运行 wzai 核心（不接入 IM）
-wzai init --yes --mode core --provider deepseek --api-key sk-xxx
 ```
 
 源码仓库中把 `wzai` 换成 `node cli/bin/wzai.mjs`（或 `npm run wzai -- ...`）。
 
-## 两种运行模式
+## 统一运行时
 
-| 模式 | 说明 | 默认 WebUI |
-| --- | --- | --- |
-| `bot`（默认） | wzai Bot + Human Agent：IM 适配器、插件、WebUI、人格、记忆、技能与工具 | Bot `127.0.0.1:8080`；Agent `127.0.0.1:8010` |
-| `core` | 仅 wzai Agent 核心，不接入 IM | Agent `127.0.0.1:8010` |
+wzai 只有一个运行时二进制 `bin/wzai`，没有独立的 bot / core 部署模式：
 
-支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS）。配置的模型服务商：DeepSeek、OpenAI、OpenRouter、SiliconFlow、Ollama 或自定义 OpenAI 兼容接口。
+- **`wzai start` / 直接运行 `bin/wzai`**：默认启动 wzai Bot + Human Agent（Agent 核心已内嵌），提供 wzai WebUI（默认 `127.0.0.1:8080`）与 Human Agent WebUI（默认 `127.0.0.1:8010`）。
+- **`bin/wzai core run`**：高级用法，直接运行原 Agent 核心（适合只需要核心的场景）；这不是另一套部署模式，统一部署目录同样可用。
+- 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS）。
+- 支持的模型服务商：DeepSeek、OpenAI、OpenRouter、SiliconFlow、Ollama 或自定义 OpenAI 兼容接口。
+
+`wzai init` 只生成一套统一部署目录；旧版 bot 布局（`human/config` + `wzai.yaml instance_dir: human`）与旧版 core 布局（仅根 `config/*.toml`）仍会被 CLI 自动识别并兼容启动。
 
 ## 常用命令
 
@@ -81,7 +80,7 @@ wzai config show            # 查看配置（API Key 脱敏）
 wzai config validate        # 校验配置
 wzai config edit            # 编辑模型配置
 wzai config wizard          # 重新运行向导
-wzai build --rebuild        # 编译 Go 二进制（仅源码仓库）
+wzai build --rebuild        # 编译 wzai 到 bin/wzai（仅源码仓库）
 wzai docs build             # 构建文档站（仅源码仓库）
 ```
 
@@ -91,17 +90,18 @@ wzai docs build             # 构建文档站（仅源码仓库）
 
 ```text
 .wzai/                              # 默认部署目录（已忽略）
-├─ .wzai-meta.json                  # 向导元数据（不含密钥）
-├─ wzai.yaml                        # bot 模式框架配置
-├─ config/chat/*.json               # bot 模式聊天插件默认配置
-├─ config/core/access-control.json
-├─ human/config/bot_config.toml     # Human Agent 配置
-├─ human/config/model_config.toml   # 模型与 API Key
-├─ human/data/  human/logs/
-└─ data/  logs/
+├─ .wzai-meta.json                  # 向导元数据（schema 2，不含密钥）
+├─ wzai.yaml                        # 框架配置；plugin_configs.human.instance_dir: "."
+├─ config/
+│  ├─ bot_config.toml               # Human Agent / 核心配置
+│  ├─ model_config.toml             # 模型与 API Key
+│  ├─ chat/*.json                   # 聊天插件默认配置
+│  └─ core/access-control.json      # 核心访问控制默认配置
+├─ data/  logs/
+└─ plugins/  plugins_ext/
 ```
 
-`core` 模式使用 `config/bot_config.toml`、`config/model_config.toml`、`data/` 和 `logs/`。API Key 只保存在本地部署目录，请勿提交到仓库。
+API Key 只保存在本地部署目录，请勿提交到仓库。
 
 ## 仓库结构
 
@@ -109,9 +109,9 @@ wzai docs build             # 构建文档站（仅源码仓库）
 .
 ├─ cli/                    # 命令行工具（npm 包 @wzai/cli，零运行时依赖）
 ├─ docs/                   # VitePress 文档站
-├─ templates/              # 初始化配置模板
-├─ wzai/                   # wzai Bot 与 Agent 核心真源（Go）
-├─ internal/ pkg/ cmd/     # 根 Go 模块（由 wzai/ 同步的镜像与独立入口）
+├─ templates/              # 统一部署目录的初始化配置模板
+├─ wzai/                   # wzai Bot、Human Agent 与内嵌 Agent 核心真源（Go）
+├─ internal/ pkg/ cmd/     # 根 Go 模块（由 wzai/ 同步的镜像与旧入口）
 ├─ frontend/               # WebUI 前端源码（Vben，pnpm）
 ├─ scripts/                # 同步与全量校验脚本
 └─ .github/                # CI、文档部署、Release 工作流与模板
@@ -146,7 +146,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-工作流会交叉编译 Windows / Linux / macOS（amd64 / arm64）的 `wzai-bot` 与 `wzai`，打包平台压缩包和 CLI tarball，根据上一个 tag 到当前 tag 之间的提交生成发布说明并创建 GitHub Release。仓库配置 `NPM_TOKEN` secret 后还会同步发布 npm 包 `@wzai/cli`。
+工作流会交叉编译 Windows / Linux / macOS（amd64 / arm64）的统一 `wzai` 运行时（打包后为 `bin/wzai` / `bin/wzai.exe`），打包平台压缩包和 CLI tarball，根据上一个 tag 到当前 tag 之间的提交生成发布说明并创建 GitHub Release。仓库配置 `NPM_TOKEN` secret 后还会同步发布 npm 包 `@wzai/cli`。
 
 ## 文档
 

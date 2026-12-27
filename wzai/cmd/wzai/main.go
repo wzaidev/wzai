@@ -1,4 +1,8 @@
-// wzai is the CLI entry point and embeddable framework surface.
+// wzai is the unified single-binary entry point.
+//
+// Without arguments (or with unknown arguments) it starts the embeddable
+// Bot + Human Agent host via wzai.Start. Core maintenance commands live under
+// the `core` subcommand; see core.go.
 package main
 
 import (
@@ -6,9 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/wzai/wzai"
+	"github.com/wzai/wzai/internal/app"
 
 	// builtin adapters (blank imports register them)
 	_ "github.com/wzai/wzai/adapter/onebotv11"
@@ -24,6 +30,36 @@ import (
 )
 
 func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+// run dispatches the unified CLI. host is injected for testability so tests can
+// exercise the default/unknown-argument path without starting the real host.
+func run(args []string) int {
+	return runWith(args, runHost)
+}
+
+func runWith(args []string, host func() int) int {
+	if len(args) == 0 {
+		return host()
+	}
+	switch args[0] {
+	case "core":
+		return runCore(args[1:])
+	case "version", "--version", "-v":
+		fmt.Printf("wzai %s (%s)\n", app.Version, app.GoVersion())
+		return 0
+	case "help", "--help", "-h":
+		usage()
+		return 0
+	default:
+		// 兼容旧行为：未识别的顶层参数仍按默认启动宿主（Bot + Human Agent）。
+		return host()
+	}
+}
+
+// runHost 启动 Bot + Human Agent 宿主（保持原有 wzai.Start 行为与插件注册）。
+func runHost() int {
 	cwd, _ := os.Getwd()
 
 	rt, err := wzai.Start(wzai.Options{
@@ -40,7 +76,7 @@ func main() {
 	})
 	if err != nil {
 		slog.Error("start failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("wzai started", "cwd", cwd)
@@ -52,7 +88,39 @@ func main() {
 		fmt.Println()
 		rt.Stop("signal")
 	case <-rt.Done():
-		return
+		return 0
 	}
 	<-rt.Done()
+	return 0
+}
+
+// binaryName 返回当前可执行文件名，帮助文本与实际用法保持一致。
+func binaryName() string {
+	name := filepath.Base(os.Args[0])
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		return "wzai"
+	}
+	return name
+}
+
+func usage() {
+	name := binaryName()
+	fmt.Printf(`wzai —— LLM 驱动的交互式数字生命
+
+用法:
+  %s                              启动 Bot + Human Agent（默认）
+  %s version                      显示版本
+  %s core run [--instance-dir DIR] 启动 core 主程序
+  %s core version                 显示 core 版本
+  %s core config init             生成默认配置
+  %s core config validate         校验配置
+  %s core db migrate              初始化/迁移数据库
+  %s core plugin list             列出插件
+  %s core help                    显示 core 帮助
+  %s help                         显示本帮助
+
+说明:
+  无参数或未知参数时默认启动 Bot + Human Agent。
+  core 子命令支持全局 --instance-dir DIR（也可放在 run 之后）。
+`, name, name, name, name, name, name, name, name, name, name)
 }

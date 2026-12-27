@@ -129,7 +129,6 @@ function looksLikeProjectRoot(dir) {
   return (
     (dirExists(path.join(dir, 'templates')) && dirExists(path.join(dir, 'templates', 'wzai'))) &&
     (fileExists(path.join(dir, 'wzai', 'go.mod')) ||
-      fileExists(path.join(dir, 'wzai', 'go.mod')) ||
       dirExists(path.join(dir, 'resources')) ||
       dirExists(path.join(dir, 'bin')))
   )

@@ -1,6 +1,6 @@
 # Agent 能力与扩展
 
-wzai 的 Agent 能力主要集中在 **Human Agent 插件**（完整模式）与 **wzai Agent 核心**（`core` 模式 / 根模块）中。
+wzai 的 Agent 能力集中在统一运行时中：默认由 **Human Agent 插件**接入 wzai Bot，也可以通过 `bin/wzai core run` 直接运行内嵌的 **wzai Agent 核心**。
 
 ## 内置 Agent 能力
 
@@ -14,7 +14,7 @@ wzai 的 Agent 能力主要集中在 **Human Agent 插件**（完整模式）与
 
 ## Human Agent 插件
 
-完整模式下 `wzai.yaml` 默认启用：
+统一布局下 `wzai.yaml` 默认启用：
 
 ```yaml
 plugins:
@@ -24,10 +24,12 @@ plugins:
 plugin_configs:
   human:
     enabled: true
-    instance_dir: human
+    instance_dir: "."
     disable_webui: false
     operators: ["stdin:stdin"]   # 或 onebotv11:<QQ号>
 ```
+
+`instance_dir: "."` 表示 Human Agent 与内嵌核心共用部署目录根：配置在 `config/`，数据在 `data/`。旧 bot 布局的 `instance_dir: human` 仍然兼容。
 
 聊天中的 `.human ...` 系列管理命令（状态、任务、笔记、技能、记忆、提醒、审批等）详见运行时 `.human` 帮助。
 

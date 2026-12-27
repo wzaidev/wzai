@@ -1,7 +1,7 @@
 {
   "name": "@wzai/cli",
   "version": "1.0.0",
-  "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for wzai",
+  "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for the unified wzai runtime",
   "license": "SEE LICENSE IN LICENSE",
   "author": "wzaidev",
   "type": "module",

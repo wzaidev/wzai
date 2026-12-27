@@ -17,7 +17,7 @@ npx @wzai/cli start
 
 - 只需要 **Node.js 18+**，CLI 零运行时依赖；
 - npm 包装自带配置模板（`templates/`）与 prompts / locales 资源，可在任意目录执行；
-- 首次 `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（`wzai-bot` 与 `wzai`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
+- 首次 `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（单一二进制 `bin/wzai`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
 - 支持 Windows / Linux / macOS 的 amd64 与 arm64。
 
 ## 方式二：从源码使用
@@ -25,7 +25,7 @@ npx @wzai/cli start
 环境要求：
 
 - **Node.js 18+**（运行 CLI，无需 `npm install` 额外依赖）
-- **Go 1.26+**（首次 `wzai start` 会自动编译 `wzai-bot` / `wzai`）
+- **Go 1.26+**（首次 `wzai start` 会自动编译 `wzai/cmd/wzai` 到 `bin/wzai(.exe)`）
 - 可选：**pnpm**（仅重新构建 WebUI 前端时需要）
 
 ```bash
@@ -49,7 +49,7 @@ npm start
 每次推送 `v*` 标签，Actions 会自动构建各平台发布包、发布 npm 包并上传到 Releases：
 
 - `wzai-<tag>-<os>-<arch>.zip` / `.tar.gz`
-- 包含 `bin/wzai-bot`、`bin/wzai`、`resources/`（prompts / locales）、`templates/`、`cli/`
+- 包含 `bin/wzai`（Windows 为 `bin/wzai.exe`）、`resources/`（prompts / locales）、`templates/`、`cli/`
 
 解压后（Windows 示例）：
 
@@ -61,16 +61,16 @@ node cli\bin\wzai.mjs start
 
 发布包内置预编译二进制，**不需要安装 Go**。
 
-## 方式四：仅使用 wzai Agent 核心
+## 直接运行 Agent 核心
 
-如果不需要 IM 适配器，只运行核心 Agent：
+统一部署目录同时支持直接运行内嵌的 Agent 核心（不是另一套部署模式）：
 
 ```bash
-wzai init --mode core --yes --provider deepseek --api-key sk-xxx
-wzai start
+# 在部署目录内，使用源码仓库或发布包根目录中的统一二进制
+../wzai/bin/wzai core run
 ```
 
-核心的配置位于 `<部署目录>/config/bot_config.toml` 与 `model_config.toml`，实例数据位于 `<部署目录>/data`。
+`wzai start` 始终默认启动 wzai Bot + Human Agent；只有旧版 core 布局（没有 `wzai.yaml`，只有根 `config/bot_config.toml` 与 `config/model_config.toml`）才会由 CLI 自动改用 `bin/wzai core run` 并注入 `WZAI_INSTANCE_DIR`。
 
 ## 环境变量
 
@@ -79,5 +79,5 @@ wzai start
 | `WZAI_REPO_ROOT` | 显式指定源码仓库/发布包根目录（一般无需设置） |
 | `WZAI_DEPLOY_DIR` | 默认部署目录（当前目录下 `.wzai/`） |
 | `WZAI_RESOURCE_DIR` | 覆盖 prompts / locales 资源目录（CLI 启动时会自动指向正确位置） |
-| `WZAI_INSTANCE_DIR` | 覆盖 Agent 实例数据目录（核心模式由 CLI 自动设置） |
+| `WZAI_INSTANCE_DIR` | 覆盖 Agent 实例数据目录（仅旧 core 布局由 CLI 注入） |
 | `EDITOR` / `VISUAL` | `wzai config edit` 使用的编辑器 |

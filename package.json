@@ -2,7 +2,7 @@
   "name": "wzai-workspace",
   "version": "1.0.0",
   "private": true,
-  "description": "wzai Bot × wzai Agent workspace",
+  "description": "wzai 统一运行时工作区（wzai Bot + Human Agent，内嵌 Agent 核心）",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
