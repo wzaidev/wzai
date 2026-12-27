@@ -39,6 +39,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 # 真源模块前缀 → 目标模块前缀（纯 ASCII，按字节替换）。
 PREFIX_FROM = b"github.com/wzai/wzai"
 PREFIX_TO = b"github.com/maibot/maibot"

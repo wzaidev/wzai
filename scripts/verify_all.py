@@ -169,6 +169,21 @@ def print_tail(text: str, lines: int = 40) -> None:
             print(f"    | {row.encode(enc, errors='replace').decode(enc, errors='replace')}")
 
 
+def print_failure_excerpt(text: str, lines: int = 50) -> None:
+    """失败时优先打印包含 --- FAIL / panic 的片段，避免关键信息被尾部截断。"""
+    rows = (text or "").rstrip().splitlines()
+    for i, row in enumerate(rows):
+        if row.startswith("--- FAIL") or row.startswith("panic:") or "--- FAIL:" in row:
+            start = max(0, i - 2)
+            for item in rows[start:start + lines]:
+                try:
+                    print(f"    | {item}")
+                except UnicodeEncodeError:
+                    enc = (getattr(sys.stdout, "encoding", None) or "ascii").lower()
+                    print(f"    | {item.encode(enc, errors='replace').decode(enc, errors='replace')}")
+            return
+
+
 def report(res: StepResult, indent: str = "  ") -> None:
     if res.skipped:
         print(f"{indent}{res.name}: SKIP ({res.note})")
@@ -176,6 +191,7 @@ def report(res: StepResult, indent: str = "  ") -> None:
     mark = "PASS" if res.ok else "FAIL"
     print(f"{indent}{res.name}: {mark} ({res.seconds:.1f}s)")
     if not res.ok:
+        print_failure_excerpt(res.output)
         print_tail(res.output)
 
 
