@@ -13,7 +13,7 @@ cli/templates/
 cli/resources/
 cli/LICENSE
 cli/*.tgz
-bin/
+/bin/
 wzai/bin/
 *.exe
 *.dll
