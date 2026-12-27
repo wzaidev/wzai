@@ -57,7 +57,7 @@ export default defineConfig({
     socialLinks: [{ icon: 'github', link: 'https://github.com/wzaidev/wzai' }],
     footer: {
       message: 'Source-Available License · MIT + No Capture License (MITNC-1.1)',
-      copyright: 'Copyright © 2026 The Shop',
+      copyright: 'Copyright © 2026 yeqiu6080',
     },
     search: {
       provider: 'local',

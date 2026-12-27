@@ -162,4 +162,4 @@ git push origin v1.0.0
 
 欢迎提交 Issue 和 PR。提交信息请使用 gitmoji 风格，例如 `✨ feat(cli): add setup wizard`；详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)：**Source-Available License（非 OSI 开源）**，`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，Copyright © 2026 The Shop。第三方组件（如 `frontend/` 下的 Vben Admin）保留其原始许可。
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)：**Source-Available License（非 OSI 开源）**，`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，Copyright © 2026 yeqiu6080。第三方组件（如 `frontend/` 下的 Vben Admin）保留其原始许可。
