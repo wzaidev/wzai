@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for wzai",
   "license": "SEE LICENSE IN LICENSE",
-  "author": "yeqiu6080",
+  "author": "wzaidev",
   "type": "module",
   "homepage": "https://wzaidev.github.io/wzai/",
   "repository": {

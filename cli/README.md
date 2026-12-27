@@ -56,4 +56,4 @@ npm publish --access public
 
 ## License
 
-[MIT + No Capture License (MITNC-1.1)](https://github.com/wzaidev/wzai/blob/main/LICENSE) — Source-Available License (Not OSI Open Source)。Copyright © 2026 yeqiu6080。
+[MIT + No Capture License (MITNC-1.1)](https://github.com/wzaidev/wzai/blob/main/LICENSE) — Source-Available License (Not OSI Open Source)。Copyright © 2026 wzaidev。
