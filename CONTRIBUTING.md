@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你愿意为 wzai-next 做出贡献！
+感谢你愿意为 wzai 做出贡献！
 
 ## 开发环境
 
@@ -11,7 +11,7 @@
 
 ```bash
 git clone https://github.com/wzaidev/wzai.git
-cd wzai-next
+cd wzai
 node cli/bin/wzai.mjs doctor
 ```
 
@@ -42,7 +42,7 @@ node cli/bin/wzai.mjs doctor
 - `🐛 fix(agent): persist planner state on cancellation`
 - `📝 docs: add vitepress documentation site`
 - `👷 ci: add release workflow with tag commit notes`
-- `♻️ refactor(maisaka): simplify runtime configuration flow`
+- `♻️ refactor(core): simplify runtime configuration flow`
 - `✅ test(cli): cover non-interactive initialization`
 - `🔧 chore: update ignore rules`
 - `⬆️ chore(deps): bump golang.org/x/text`
@@ -80,7 +80,7 @@ node cli/bin/wzai.mjs doctor
 ## 发布（维护者）
 
 1. 更新 `cli/package.json` 与 `cli/src/constants.mjs` 中的版本号（必须与 tag 去掉 `v` 后一致，例如 tag `v1.0.1` 对应 `1.0.1`），并更新 `CHANGELOG.md`；
-2. 在仓库 Secrets 中配置 `NPM_TOKEN`（npm 账号的 Automation 或 Granular Access Token，具有 `wzai` 包发布权限）；
+2. 在仓库 Secrets 中配置 `NPM_TOKEN`（npm 账号的 Automation 或 Granular Access Token，具有 `@wzai` 组织 / `@wzai/cli` 包发布权限）；
 3. 打标签并推送：
 
 ```bash
@@ -88,7 +88,7 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-Release 工作流会自动校验版本、构建各平台发布包、生成基于 tag 间提交的发布说明并创建 GitHub Release，同时将 npm 包 `wzai` 发布到 npmjs（若该版本已存在则跳过）。
+Release 工作流会自动校验版本、构建各平台发布包、生成基于 tag 间提交的发布说明并创建 GitHub Release，同时将 npm 包 `@wzai/cli` 发布到 npmjs（若该版本已存在则跳过）。
 
 本地手动发布 npm 包：
 

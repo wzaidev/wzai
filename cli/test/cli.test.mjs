@@ -11,7 +11,7 @@ const repoRoot = path.resolve(cliRoot, '..')
 const cli = path.join(cliRoot, 'bin', 'wzai.mjs')
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'wzai-next-cli-test-'))
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'wzai-cli-test-'))
 }
 
 function run(args, opts = {}) {
@@ -102,7 +102,7 @@ test('init --yes with api key generates bearer config and config show masks secr
   assert.equal(forced.status, 0, forced.stderr + forced.stdout)
 })
 
-test('init --yes --mode core creates maisaka core config only', () => {
+test('init --yes --mode core creates wzai core config only', () => {
   const dir = tmpDir()
   const r = run([
     'init', '--yes', '--dir', dir, '--mode', 'core', '--provider', 'openai',
@@ -127,13 +127,13 @@ test('help/version and unknown command behavior', () => {
   const version = run(['--version'])
   assert.equal(version.status, 0)
   assert.match(version.stdout, /wzai CLI v/)
-  assert.match(version.stdout, /npmjs\.com\/package\/wzai/)
+  assert.match(version.stdout, /npmjs\.com\/package\/@wzai\/cli/)
   const unknown = run(['no-such-command'])
   assert.equal(unknown.status, 2)
   assert.match(unknown.stderr + unknown.stdout, /未知命令/)
 })
 
-test('npm package wzai is self-contained and works outside the repository', () => {
+test('npm package @wzai/cli is self-contained and works outside the repository', () => {
   const packDir = tmpDir()
   const npmExec = process.env.npm_execpath
   const pack = npmExec && npmExec.endsWith('.js')
@@ -146,7 +146,7 @@ test('npm package wzai is self-contained and works outside the repository', () =
   assert.equal(pack.status, 0, `${pack.error?.message || ''}\n${pack.stderr || ''}${pack.stdout || ''}`)
   const tgzName = fs.readdirSync(packDir).find((f) => f.endsWith('.tgz'))
   assert.ok(tgzName, 'npm pack should produce a tarball')
-  assert.match(tgzName, /^wzai-\d+\.\d+\.\d+.*\.tgz$/)
+  assert.match(tgzName, /^wzai-cli-\d+\.\d+\.\d+.*\.tgz$/)
 
   const installDir = tmpDir()
   const extracted = spawnSync('tar', ['-xzf', path.join(packDir, tgzName), '-C', installDir], { encoding: 'utf8' })
@@ -156,9 +156,10 @@ test('npm package wzai is self-contained and works outside the repository', () =
   fs.renameSync(path.join(installDir, 'package'), pkgRoot)
 
   const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'))
-  assert.equal(pkg.name, 'wzai')
+  assert.equal(pkg.name, '@wzai/cli')
+  assert.equal(pkg.publishConfig.access, 'public')
   assert.equal(pkg.bin.wzai, 'bin/wzai.mjs')
-  assert.equal(fs.existsSync(path.join(pkgRoot, 'templates', 'maisaka', 'bot_config.toml')), true)
+  assert.equal(fs.existsSync(path.join(pkgRoot, 'templates', 'wzai', 'bot_config.toml')), true)
   assert.equal(fs.existsSync(path.join(pkgRoot, 'resources', 'prompts')), true)
   assert.equal(fs.existsSync(path.join(pkgRoot, 'resources', 'locales')), true)
   assert.equal(fs.existsSync(path.join(pkgRoot, 'LICENSE')), true)

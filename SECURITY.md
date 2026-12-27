@@ -15,7 +15,7 @@
 
 1. 打开 https://github.com/wzaidev/wzai/security/advisories/new
 2. 描述漏洞影响、复现步骤、受影响版本与可能的修复建议；
-3. 如无法使用 GitHub 私密报告，可发送邮件至 `yeqiu6080@gmail.com`，标题注明 `[SECURITY] wzai-next`。
+3. 如无法使用 GitHub 私密报告，可发送邮件至 `yeqiu6080@gmail.com`，标题注明 `[SECURITY] wzai`。
 
 我们会尽快确认收到报告，评估影响并与你协调修复与披露时间。请在修复发布前避免公开漏洞细节。
 

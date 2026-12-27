@@ -1,7 +1,7 @@
 {
-  "name": "wzai",
+  "name": "@wzai/cli",
   "version": "1.0.0",
-  "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for wzai-next",
+  "description": "Out-of-the-box setup wizard, launcher and diagnostics CLI for wzai",
   "license": "SEE LICENSE IN LICENSE",
   "author": "The Shop",
   "type": "module",
@@ -16,8 +16,6 @@
   },
   "keywords": [
     "wzai",
-    "wzai-next",
-    "maisaka",
     "agent",
     "ai",
     "chatbot",

@@ -30,7 +30,7 @@ body:
       label: 运行模式
       options:
         - 完整模式 bot（wzai Bot + Human Agent）
-        - 核心模式 core（Maisaka）
+        - 核心模式 core（wzai）
         - 仅 CLI / 文档 / 前端
     validations:
       required: true

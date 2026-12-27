@@ -85,7 +85,7 @@ export async function runInit(parsed, options = {}) {
   const meta = generateProject(root, deployDir, wizardOptions)
   console.log('\n✅ 初始化完成')
   console.log(`   部署目录: ${deployDir}`)
-  console.log(`   运行模式: ${meta.mode === 'bot' ? 'wzai Bot + Human Agent（完整模式）' : 'Maisaka Agent 核心'}`)
+  console.log(`   运行模式: ${meta.mode === 'bot' ? 'wzai Bot + Human Agent（完整模式）' : 'wzai 核心（Agent）'}`)
   console.log(`   模型服务: ${PROVIDERS[meta.provider]?.label || meta.provider}${meta.model ? ` / ${meta.model}` : ''}`)
   if (wizardOptions.apiKey === 'your-api-key') {
     console.log('   ⚠ API Key 仍是占位符 your-api-key，请编辑配置或在 WebUI 中填写后再开始聊天。')
@@ -180,7 +180,7 @@ export async function ensureBinary(root, { moduleDir, pkg, baseName, flags = {},
 export async function buildBinaries(root, flags = {}, { quiet = false } = {}) {
   const outputs = []
   outputs.push(await ensureBinary(root, { moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai-bot', flags, quiet }))
-  outputs.push(await ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'maisaka', flags, quiet, rootSkip: [] }))
+  outputs.push(await ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'wzai', flags, quiet, rootSkip: [] }))
   return outputs
 }
 
@@ -216,7 +216,7 @@ export async function runStart(parsed) {
   if (mode === 'bot') {
     binPath = await ensureBinary(root, { moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai-bot', flags, quiet: flags.quiet })
   } else {
-    binPath = await ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'maisaka', flags, quiet: flags.quiet })
+    binPath = await ensureBinary(root, { moduleDir: '.', pkg: './cmd/maibot', baseName: 'wzai', flags, quiet: flags.quiet })
   }
 
   const envExtra = {}
@@ -234,8 +234,8 @@ export async function runStart(parsed) {
   }
 
   const meta = validation.summary.meta || {}
-  console.log('\n🚀 wzai-next 启动中...')
-  console.log(`   模式: ${mode === 'bot' ? 'wzai Bot + Human Agent' : 'Maisaka Agent 核心'}`)
+  console.log('\n🚀 wzai 启动中...')
+  console.log(`   模式: ${mode === 'bot' ? 'wzai Bot + Human Agent' : 'wzai 核心（Agent）'}`)
   console.log(`   配置: ${deployDir}`)
   if (mode === 'bot') {
     if (validation.summary.meta?.webui !== false) console.log(`   wzai WebUI:     http://127.0.0.1:${validation.summary.botPort}`)
@@ -308,7 +308,7 @@ export async function runDoctor(parsed) {
   const { flags, positionals } = parsed
   const problems = []
   const warnings = []
-  console.log('🩺 wzai-next doctor\n')
+  console.log('🩺 wzai doctor\n')
   const nodeMajor = Number(process.versions.node.split('.')[0])
   if (nodeMajor >= 18) console.log(ok(`Node.js ${process.versions.node}`))
   else { problems.push(`Node.js 版本过低：${process.versions.node}（需要 >= 18）`); console.log(fail(problems.at(-1))) }
@@ -316,7 +316,7 @@ export async function runDoctor(parsed) {
   if (root) {
     console.log(ok(`项目根目录：${root}`))
     const hasSource = fileExists(path.join(root, 'wzai', 'go.mod')) || fileExists(path.join(root, 'go.mod'))
-    const hasBundled = fileExists(path.join(root, 'bin', exeName('wzai-bot'))) || fileExists(path.join(root, 'bin', exeName('maisaka')))
+    const hasBundled = fileExists(path.join(root, 'bin', exeName('wzai-bot'))) || fileExists(path.join(root, 'bin', exeName('wzai')))
     if (hasSource || hasBundled) {
       const go = spawnSync('go', ['version'], { encoding: 'utf8' })
       if (go.status === 0) console.log(ok(go.stdout.trim()))
@@ -326,7 +326,7 @@ export async function runDoctor(parsed) {
         console.log(warn(warnings.at(-1)))
       }
     } else {
-      const cached = fileExists(runtimeBinaryPath('wzai-bot')) || fileExists(runtimeBinaryPath('maisaka'))
+      const cached = fileExists(runtimeBinaryPath('wzai-bot')) || fileExists(runtimeBinaryPath('wzai'))
       if (cached) console.log(ok('npm 模式：已缓存预编译运行时（无需 Go 工具链）'))
       else console.log(ok('npm 模式：首次 start 会自动下载对应版本的预编译运行时（无需 Go 工具链）'))
     }
@@ -350,7 +350,7 @@ export async function runDoctor(parsed) {
       const res = resourceDir(root, validation.mode)
       if (res) console.log(ok(`资源目录（prompts/locales）：${res}`))
       else warnings.push('未找到 prompts/locales 资源目录，WebUI/提示词可能无法加载')
-      const baseName = validation.mode === 'bot' ? 'wzai-bot' : 'maisaka'
+      const baseName = validation.mode === 'bot' ? 'wzai-bot' : 'wzai'
       const bin = path.join(root, 'bin', exeName(baseName))
       const sourceMod = validation.mode === 'bot' ? fileExists(path.join(root, 'wzai', 'go.mod')) : fileExists(path.join(root, 'go.mod'))
       if (fileExists(bin)) console.log(ok(`已编译二进制：${bin}`))
@@ -483,13 +483,13 @@ export async function runDocs(parsed) {
 
 export function printVersion() {
   console.log(`wzai CLI v${CLI_VERSION}`)
-  console.log('npm:    https://www.npmjs.com/package/wzai')
+  console.log('npm:    https://www.npmjs.com/package/@wzai/cli')
   console.log('GitHub: https://github.com/wzaidev/wzai')
   console.log('Docs:   https://wzaidev.github.io/wzai/')
 }
 
 export function printHelp() {
-  console.log(`wzai CLI v${CLI_VERSION} — wzai / Maisaka 开箱即用 CLI
+  console.log(`wzai CLI v${CLI_VERSION} — wzai 开箱即用 CLI
 
 用法:
   wzai init [部署目录] [选项]       交互式向导：生成配置与部署目录（默认 .wzai）
@@ -506,7 +506,7 @@ export function printHelp() {
 常用 init 选项（非交互开箱）:
   --yes, -y                     使用默认值，不询问
   --dir <目录>                  指定部署目录（等价于位置参数）
-  --mode bot|core               bot = wzai Bot + Human Agent（默认）；core = Maisaka 核心
+  --mode bot|core               bot = wzai Bot + Human Agent（默认）；core = wzai 核心（Agent）
   --provider deepseek|openai|openrouter|siliconflow|ollama|custom
   --api-key <KEY>               API Key（Ollama/custom 按需）
   --model <名称>                模型名称，例如 deepseek-chat
@@ -521,12 +521,12 @@ export function printHelp() {
 
 示例:
   # npm 全局安装后
-  npm install -g wzai
+  npm install -g @wzai/cli
   wzai init --yes --provider deepseek --api-key sk-xxx
   wzai start
 
   # 或免安装直接运行
-  npx wzai init
+  npx @wzai/cli init
 
   # 从源码仓库运行
   npm run wzai -- init

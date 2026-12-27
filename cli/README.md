@@ -1,13 +1,13 @@
-# wzai
+# @wzai/cli
 
-[wzai-next](https://github.com/wzaidev/wzai) 的开箱即用命令行工具：配置向导、启动器、诊断与构建助手。零运行时依赖（Node.js 18+，ESM）。
+[wzai](https://github.com/wzaidev/wzai) 的官方开箱即用命令行工具（命令 `wzai`）：配置向导、启动器、诊断与构建助手。零运行时依赖（Node.js 18+，ESM）。
 
 ## 安装
 
 ```bash
-npm install -g wzai
+npm install -g @wzai/cli
 # 或免安装直接运行
-npx wzai init
+npx @wzai/cli init
 ```
 
 ## 快速开始
@@ -39,6 +39,20 @@ npm pack --dry-run
 ```
 
 发布前 `prepack` 会自动将仓库的 `templates/`、`wzai/prompts` 与 `wzai/locales` 打包进 npm 包，`postpack` 清理临时目录。
+
+npm 发布配置（`cli/package.json`）：
+
+- `name`: `@wzai/cli`（`@wzai` 组织）
+- `bin`: `wzai`
+- `publishConfig`: `{ "access": "public", "registry": "https://registry.npmjs.org/" }`
+
+维护者发布：
+
+```bash
+cd cli
+npm login
+npm publish --access public
+```
 
 ## License
 

@@ -10,8 +10,9 @@
 - 非交互初始化：`wzai init --yes --provider ... --api-key ... --adapter ...`；
 - VitePress 文档站（`docs/`）：快速开始、配置指南、CLI 参考、Agent 能力、开发与排查文档；
 - 仓库工程化：贡献指南、行为准则、安全策略、Issue/PR 模板、Dependabot、CI / Docs / Release 工作流；
-- 发布 npm 包 [`wzai`](https://www.npmjs.com/package/wzai)：全局安装或 `npx wzai` 即可初始化与启动；npm 包自带模板/prompts/locales，首次启动自动下载对应版本预编译运行时（无需 Go）；
-- 推送 `v*` 标签自动跨平台编译 `wzai-bot` 与 `maisaka`、打包发布包与 CLI tarball、发布 npm 包（配置 `NPM_TOKEN` 时），并以 tag 间提交记录生成发布说明；
+- 发布 npm 包 [`@wzai/cli`](https://www.npmjs.com/package/@wzai/cli)（命令 `wzai`）：`npm install -g @wzai/cli` 或 `npx @wzai/cli` 即可初始化与启动；npm 包自带模板/prompts/locales，首次启动自动下载对应版本预编译运行时（无需 Go）；
+- 推送 `v*` 标签自动跨平台编译 `wzai-bot` 与 `wzai` 核心、打包发布包与 CLI tarball、发布 npm 包 `@wzai/cli`（配置 `NPM_TOKEN` 时），并以 tag 间提交记录生成发布说明；
+- 统一品牌名称为 **wzai**（清理 `wzai-next`、`Maisaka` 等旧称），npm 包名改为 `@wzai/cli`；
 - 配置模板目录 `templates/`，内置 Agent / Human Agent / 外接 Planner / ACP 外接 Agent 等能力。
 
 ### 🔧 Changed

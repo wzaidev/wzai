@@ -37,7 +37,7 @@ function findExtractedRoot(dir) {
   const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())
   for (const entry of entries) {
     const candidate = path.join(dir, entry.name)
-    if (fileExists(path.join(candidate, 'bin', exeName('wzai-bot'))) || fileExists(path.join(candidate, 'bin', exeName('maisaka')))) {
+    if (fileExists(path.join(candidate, 'bin', exeName('wzai-bot'))) || fileExists(path.join(candidate, 'bin', exeName('wzai')))) {
       return candidate
     }
   }
@@ -60,7 +60,7 @@ function extractArchive(archive, extractDir, format) {
 export async function ensureReleaseRuntime({ quiet = false } = {}) {
   const root = runtimeCacheRoot()
   const needBot = fileExists(runtimeBinaryPath('wzai-bot'))
-  const needCore = fileExists(runtimeBinaryPath('maisaka'))
+  const needCore = fileExists(runtimeBinaryPath('wzai'))
   if (needBot && needCore) return root
 
   const platform = platformName()
@@ -97,8 +97,8 @@ export async function ensureReleaseRuntime({ quiet = false } = {}) {
       throw new Error(`解压发布包失败：${extracted.error?.message || extracted.stderr || '未知错误'}`)
     }
     const source = findExtractedRoot(extractDir)
-    if (!fileExists(path.join(source, 'bin', exeName('wzai-bot'))) && !fileExists(path.join(source, 'bin', exeName('maisaka')))) {
-      throw new Error('发布包内未找到 bin/wzai-bot 或 bin/maisaka 可执行文件。')
+    if (!fileExists(path.join(source, 'bin', exeName('wzai-bot'))) && !fileExists(path.join(source, 'bin', exeName('wzai')))) {
+      throw new Error('发布包内未找到 bin/wzai-bot 或 bin/wzai 可执行文件。')
     }
     fs.rmSync(root, { recursive: true, force: true })
     ensureDir(path.dirname(root))

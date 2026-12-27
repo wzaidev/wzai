@@ -5,7 +5,7 @@
 # 🐛 fix(agent): persist planner state on cancellation
 # 📝 docs: add vitepress documentation site
 # 👷 ci: add release workflow with tag commit notes
-# ♻️ refactor(maisaka): simplify runtime configuration flow
+# ♻️ refactor(core): simplify runtime configuration flow
 # ✅ test(cli): cover non-interactive initialization
 # 🔧 chore: update ignore rules
 #

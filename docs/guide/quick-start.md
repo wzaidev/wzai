@@ -7,9 +7,9 @@
 ## 0. 安装
 
 ```bash
-npm install -g wzai
+npm install -g @wzai/cli
 # 或者免安装直接运行：
-# npx wzai init
+# npx @wzai/cli init
 ```
 
 只需要 Node.js 18+。npm 安装版首次启动会自动下载预编译运行时，无需安装 Go。
@@ -22,7 +22,7 @@ wzai init
 
 向导会依次询问：
 
-1. **运行模式**：完整模式（wzai Bot + Human Agent）或仅 Maisaka 核心；
+1. **运行模式**：完整模式（wzai Bot + Human Agent）或仅 wzai 核心；
 2. **模型服务商**：DeepSeek / OpenAI / OpenRouter / SiliconFlow / Ollama（本地）/ 自定义；
 3. **API Key** 与模型名称（可留空稍后填写）；
 4. **消息接入方式**（仅完整模式）：本地控制台 `stdin`、OneBot v11 正向 WS、反向 WS；
@@ -36,7 +36,7 @@ wzai init
 wzai start
 ```
 
-- npm 安装版：首次启动自动从 GitHub Releases 下载对应版本的 `wzai-bot` / `maisaka` 到 `~/.wzai/runtime/`；
+- npm 安装版：首次启动自动从 GitHub Releases 下载对应版本的 `wzai-bot` / `wzai` 到 `~/.wzai/runtime/`；
 - 源码仓库：首次启动会自动执行 `go build`（约数秒，需要 Go 1.26+）；
 - 完整模式：`wzai` 框架 WebUI 默认 `http://127.0.0.1:8080`，Human Agent WebUI 默认 `http://127.0.0.1:8010`；
 - `stdin` 模式：直接在终端输入消息回车即可与 Bot 对话，`Ctrl+C` 退出；

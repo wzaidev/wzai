@@ -1,12 +1,12 @@
 ---
 layout: home
 hero:
-  name: wzai-next
+  name: wzai
   text: 开箱即用的智能聊天与自主 Agent 运行时
-  tagline: wzai Bot × Maisaka Agent · 一条命令完成配置、启动和诊断
+  tagline: wzai Bot × wzai Agent · 一条命令完成配置、启动和诊断
   image:
     src: /logo.svg
-    alt: wzai-next
+    alt: wzai
   actions:
     - theme: brand
       text: 五分钟快速开始
@@ -23,7 +23,7 @@ features:
     details: 交互式选择运行模式、模型服务商、接入方式，自动生成可运行配置，不再手写一长串 TOML/YAML。
   - icon: 🤖
     title: 双运行时
-    details: 完整模式包含 wzai Bot + Human Agent；也可以只用 Maisaka Agent 核心。
+    details: 完整模式包含 wzai Bot + Human Agent；也可以只用 wzai Agent 核心。
   - icon: ⚡
     title: 统一 CLI
     details: init / start / doctor / config / build / docs，一个命令搞定配置校验、编译和启动。
@@ -44,7 +44,7 @@ features:
 
 ```bash [npm 安装（推荐）]
 # npm 包名：wzai，零运行时依赖
-npm install -g wzai
+npm install -g @wzai/cli
 
 # 交互向导：生成 .wzai/ 全部配置
 wzai init
@@ -78,7 +78,7 @@ npm start
 | 目录 | 说明 |
 | --- | --- |
 | `wzai/` | wzai Bot 主模块：IM 适配器、插件、WebUI、Human Agent 插件 |
-| `internal/`、`pkg/`、`cmd/maibot/` | Maisaka Agent 核心模块（与 `wzai/internal` 同步的镜像） |
+| `internal/`、`pkg/`、`cmd/maibot/` | wzai Agent 核心模块（与 `wzai/internal` 同步的镜像） |
 | `frontend/` | Vben WebUI 前端源码 |
 | `cli/` | 开箱即用 CLI（npm 包 `wzai`，Node.js / ESM，零运行时依赖） |
 | `templates/` | 各模式默认配置模板 |

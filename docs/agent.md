@@ -1,6 +1,6 @@
 # Agent 能力与扩展
 
-wzai-next 的 Agent 能力主要集中在 **Human Agent 插件**（完整模式）与 **Maisaka Agent 核心**（`core` 模式 / 根模块）中。
+wzai 的 Agent 能力主要集中在 **Human Agent 插件**（完整模式）与 **wzai Agent 核心**（`core` 模式 / 根模块）中。
 
 ## 内置 Agent 能力
 

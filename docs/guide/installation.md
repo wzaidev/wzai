@@ -3,7 +3,7 @@
 ## 方式一：npm 安装（推荐）
 
 ```bash
-npm install -g wzai
+npm install -g @wzai/cli
 wzai init
 wzai start
 ```
@@ -11,13 +11,13 @@ wzai start
 也可以免安装直接运行：
 
 ```bash
-npx wzai init
-npx wzai start
+npx @wzai/cli init
+npx @wzai/cli start
 ```
 
 - 只需要 **Node.js 18+**，CLI 零运行时依赖；
 - npm 包装自带配置模板（`templates/`）与 prompts / locales 资源，可在任意目录执行；
-- 首次 `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（`wzai-bot` 与 `maisaka`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
+- 首次 `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（`wzai-bot` 与 `wzai`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
 - 支持 Windows / Linux / macOS 的 amd64 与 arm64。
 
 ## 方式二：从源码使用
@@ -25,7 +25,7 @@ npx wzai start
 环境要求：
 
 - **Node.js 18+**（运行 CLI，无需 `npm install` 额外依赖）
-- **Go 1.26+**（首次 `wzai start` 会自动编译 `wzai-bot` / `maisaka`）
+- **Go 1.26+**（首次 `wzai start` 会自动编译 `wzai-bot` / `wzai`）
 - 可选：**pnpm**（仅重新构建 WebUI 前端时需要）
 
 ```bash
@@ -49,7 +49,7 @@ npm start
 每次推送 `v*` 标签，Actions 会自动构建各平台发布包、发布 npm 包并上传到 Releases：
 
 - `wzai-<tag>-<os>-<arch>.zip` / `.tar.gz`
-- 包含 `bin/wzai-bot`、`bin/maisaka`、`resources/`（prompts / locales）、`templates/`、`cli/`
+- 包含 `bin/wzai-bot`、`bin/wzai`、`resources/`（prompts / locales）、`templates/`、`cli/`
 
 解压后（Windows 示例）：
 
@@ -61,7 +61,7 @@ node cli\bin\wzai.mjs start
 
 发布包内置预编译二进制，**不需要安装 Go**。
 
-## 方式四：仅使用 Maisaka Agent 核心
+## 方式四：仅使用 wzai Agent 核心
 
 如果不需要 IM 适配器，只运行核心 Agent：
 

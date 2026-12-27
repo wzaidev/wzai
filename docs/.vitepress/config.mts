@@ -3,8 +3,8 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   base: process.env.VITEPRESS_BASE || '/',
   lang: 'zh-CN',
-  title: 'wzai-next',
-  description: 'wzai Bot × Maisaka Agent · 开箱即用的智能聊天与自主 Agent 运行时',
+  title: 'wzai',
+  description: 'wzai Bot × wzai Agent · 开箱即用的智能聊天与自主 Agent 运行时',
   cleanUrls: true,
   lastUpdated: true,
   ignoreDeadLinks: false,

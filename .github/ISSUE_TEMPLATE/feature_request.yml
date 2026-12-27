@@ -28,7 +28,7 @@ body:
         - CLI / 开箱向导 / 启动
         - 文档站
         - wzai Bot / 插件 / 适配器
-        - Maisaka Agent 核心 / Human Agent
+        - wzai Agent 核心 / Human Agent
         - ACP / 外接 Agent / Planner
         - 前端 WebUI
         - CI / 发布 / 仓库工程

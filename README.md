@@ -1,31 +1,31 @@
 <p align="center">
-  <img src="docs/public/logo.svg" width="96" alt="wzai-next logo" />
+  <img src="docs/public/logo.svg" width="96" alt="wzai logo" />
 </p>
 
-<h1 align="center">wzai-next</h1>
+<h1 align="center">wzai</h1>
 
 <p align="center">
-  <strong>wzai Bot × Maisaka Agent · 开箱即用的智能聊天与自主 Agent 运行时</strong>
+  <strong>wzai Bot × wzai Agent · 开箱即用的智能聊天与自主 Agent 运行时</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/wzaidev/wzai/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wzaidev/wzai/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/wzaidev/wzai/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wzaidev/wzai?include_prereleases" /></a>
-  <a href="https://www.npmjs.com/package/wzai"><img alt="npm" src="https://img.shields.io/npm/v/wzai?color=cb3837&label=npm%20wzai" /></a>
+  <a href="https://www.npmjs.com/package/@wzai/cli"><img alt="npm" src="https://img.shields.io/npm/v/@wzai/cli?color=cb3837&label=npm%20@wzai%2Fcli" /></a>
   <a href="https://wzaidev.github.io/wzai/"><img alt="Docs" src="https://img.shields.io/badge/docs-VitePress-0284c7" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MITNC--1.1%20(Source--Available)-22c55e" /></a>
 </p>
 
 ---
 
-## 为什么是 wzai-next
+## 为什么是 wzai
 
 以前你需要同时弄懂 `wzai.yaml`、`config/chat/*.json`、`human/config/bot_config.toml`、`model_config.toml`、Go 编译、资源目录和多个启动命令。
 
-现在只需要 **一个 CLI（npm 包名 `wzai`）+ 一个开箱向导**：
+现在只需要 **一个 CLI（npm 包名 `@wzai/cli`，命令 `wzai`）+ 一个开箱向导**：
 
 ```bash
-npm install -g wzai    # 或免安装使用 npx wzai ...
+npm install -g @wzai/cli    # 或免安装使用 npx @wzai/cli ...
 wzai init              # 回答几个问题，自动生成 .wzai/ 全部配置
 wzai start             # 按需下载预编译运行时并启动（完整模式 / 核心模式）
 ```
@@ -44,7 +44,7 @@ npm start
 ## 功能特性
 
 - **双运行时**：`wzai Bot`（IM 适配器、插件、WebUI）+ `Human Agent`（人格、记忆、笔记、技能、工具、子代理）
-- **Maisaka Agent 核心**：模型调度、上下文压缩、工具沙盒、MCP、ACP 外接 Agent、实验性外接 Planner
+- **wzai Agent 核心**：模型调度、上下文压缩、工具沙盒、MCP、ACP 外接 Agent、实验性外接 Planner
 - **开箱向导**：运行模式、模型服务商（DeepSeek / OpenAI / OpenRouter / SiliconFlow / Ollama / 自定义）、接入方式（本地控制台 / OneBot v11 正反向 WS）一站式配置
 - **统一 CLI**：`init` / `start` / `doctor` / `config` / `build` / `docs`；自动编译、资源目录/实例目录自动接线、配置脱敏展示与校验
 - **本地优先安全默认**：WebUI 默认绑定 `127.0.0.1`，API Key 只保存在本地部署目录，运行时数据与仓库分离
@@ -55,10 +55,10 @@ npm start
 ### 0. npm 安装（最快，无需克隆仓库和 Go）
 
 ```bash
-npm install -g wzai
+npm install -g @wzai/cli
 # 或者不全局安装：
-# npx wzai init
-# npx wzai start
+# npx @wzai/cli init
+# npx @wzai/cli start
 
 wzai init
 wzai start
@@ -78,7 +78,7 @@ npm start
 
 向导会在仓库根目录生成 `.wzai/`（也可 `--dir <路径>` 指定任意位置），并依次询问：
 
-1. 运行模式：完整模式（wzai Bot + Human Agent）或仅 Maisaka 核心；
+1. 运行模式：完整模式（wzai Bot + Human Agent）或仅 wzai 核心；
 2. 模型服务商、API Key、模型名称；
 3. 消息接入方式（完整模式）：控制台 `stdin` / OneBot v11 正向 WS / 反向 WS；
 4. Bot 昵称、管理员、是否启用 WebUI。
@@ -104,7 +104,7 @@ wzai init --yes --provider ollama --model qwen2.5:7b
 wzai init --yes --provider deepseek --api-key sk-xxx \
   --adapter onebot11-ws --owner 123456789 --ws-host 127.0.0.1 --ws-port 3001
 
-# 仅 Maisaka 核心
+# 仅 wzai 核心
 wzai init --yes --mode core --provider deepseek --api-key sk-xxx
 ```
 
@@ -127,7 +127,7 @@ node cli/bin/wzai.mjs init --yes --provider deepseek --api-key sk-xxx
 node cli/bin/wzai.mjs start
 ```
 
-发布包内含 `bin/wzai-bot(.exe)`、`bin/maisaka(.exe)`、`resources/`（prompts / locales）、`templates/` 与 `cli/`。也可以从源码直接执行 `node cli/bin/wzai.mjs ...` 或 `npm run wzai -- ...`。
+发布包内含 `bin/wzai-bot(.exe)`、`bin/wzai(.exe)`、`resources/`（prompts / locales）、`templates/` 与 `cli/`。也可以从源码直接执行 `node cli/bin/wzai.mjs ...` 或 `npm run wzai -- ...`。
 
 ## CLI 命令速览
 
@@ -141,7 +141,7 @@ node cli/bin/wzai.mjs start
 | `wzai docs [dev\|build\|preview]` | VitePress 文档开发 / 构建 / 预览 |
 | `wzai version \| help` | 版本与帮助 |
 
-npm 安装用户可直接运行 `wzai <命令>` 或 `npx wzai <命令>`（包名 `wzai`，零运行时依赖）；源码仓库也可用根目录 npm 脚本：`npm run wzai -- <命令>`、`npm start`、`npm run doctor`、`npm run cli:test`、`npm run docs:dev`、`npm run docs:build`、`npm run verify`。
+npm 安装用户可直接运行 `wzai <命令>` 或 `npx @wzai/cli <命令>`（包名 `@wzai/cli`，零运行时依赖）；源码仓库也可用根目录 npm 脚本：`npm run wzai -- <命令>`、`npm start`、`npm run doctor`、`npm run cli:test`、`npm run docs:dev`、`npm run docs:build`、`npm run verify`。
 
 ## 部署目录结构
 
@@ -174,7 +174,7 @@ npm 安装用户可直接运行 `wzai <命令>` 或 `npx wzai <命令>`（包名
 ├─ docs/                     # VitePress 文档站
 ├─ templates/                # 配置模板（供向导/手动部署使用）
 ├─ wzai/                     # wzai Bot 主模块（Go 真源：适配器/插件/WebUI/内置 Agent 核心）
-├─ internal/ pkg/ cmd/maibot/  # Maisaka 核心镜像（由 scripts/sync_agent_core.py 从 wzai/ 同步）
+├─ internal/ pkg/ cmd/maibot/  # wzai 核心镜像（由 scripts/sync_agent_core.py 从 wzai/ 同步）
 ├─ frontend/                 # Vben WebUI 前端源码（pnpm）
 ├─ scripts/                  # sync_agent_core.py / verify_all.py
 ├─ .github/                  # Issue/PR 模板、CI、Release、Docs 工作流
@@ -218,7 +218,7 @@ git push origin v1.0.0
 
 `Release` 工作流会：
 
-1. 交叉编译 Windows / Linux / macOS（amd64 / arm64）的 `wzai-bot` 与 `maisaka`；
+1. 交叉编译 Windows / Linux / macOS（amd64 / arm64）的 `wzai-bot` 与 `wzai`；
 2. 打包发布包（二进制 + `resources/` + `templates/` + `cli/`）与 CLI npm tarball；
 3. 以**上一个 tag 到当前 tag 之间的提交记录**生成发布说明；
 4. 创建 GitHub Release 并上传全部产物。

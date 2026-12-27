@@ -55,7 +55,7 @@ export async function collectWizardOptions({
       console.log('只需回答几个问题，向导会自动生成可直接运行的配置。')
       const modeIdx = await askChoice(rl, '① 选择运行模式', [
         { label: '完整模式（推荐）：wzai Bot + Human Agent + 双 WebUI' },
-        { label: '仅 Maisaka Agent 核心（无 IM Bot 适配器）' },
+        { label: '仅 wzai 核心（Agent，无 IM Bot 适配器）' },
       ], mode === 'core' ? 1 : 0)
       mode = modeIdx === 1 ? 'core' : 'bot'
     }

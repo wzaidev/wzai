@@ -10,7 +10,7 @@ import {
 export function normalizeMode(mode) {
   const m = String(mode || 'bot').toLowerCase()
   if (m === 'full' || m === 'all' || m === 'wzai' || m === 'bot') return 'bot'
-  if (m === 'core' || m === 'maisaka' || m === 'agent') return 'core'
+  if (m === 'core' || m === 'agent') return 'core'
   return null
 }
 
@@ -77,7 +77,7 @@ temperature = ${temperature}
 selection_strategy = 'balance'
 hard_timeout = ${hardTimeout}
 `
-  return `# wzai-next model configuration
+  return `# wzai model configuration
 # 可在 WebUI 或直接编辑本文件调整模型与 API Key；保存后运行中的服务会自动热重载。
 
 [[api_providers]]
@@ -204,7 +204,7 @@ export function generateProject(root, deployDir, options) {
   const adapter = normalizeAdapter(options.adapter || 'stdin')
   if (!adapter) throw new Error(`不支持的适配器：${options.adapter}`)
 
-  const tplBot = templatePath(root, 'maisaka', 'bot_config.toml')
+  const tplBot = templatePath(root, 'wzai', 'bot_config.toml')
   if (!fileExists(tplBot)) throw new Error(`缺少配置模板：${tplBot}`)
 
   ensureDir(deployDir)

@@ -1,16 +1,18 @@
 # wzai CLI 命令参考
 
-CLI 位于 `cli/bin/wzai.mjs`（源码），通过 npm 包 [`wzai`](https://www.npmjs.com/package/wzai) 发布，零运行时依赖，可通过以下任意方式执行：
+CLI 位于 `cli/bin/wzai.mjs`（源码），通过 npm 包 [`@wzai/cli`](https://www.npmjs.com/package/@wzai/cli) 发布，零运行时依赖，可通过以下任意方式执行：
 
 ```bash
-npm install -g wzai                      # 全局安装后直接使用 wzai
-npx wzai <命令> [选项]                   # 免安装运行 npm 包
+npm install -g @wzai/cli                      # 全局安装后直接使用 wzai
+npx @wzai/cli <命令> [选项]                   # 免安装运行 npm 包
 node cli/bin/wzai.mjs <命令> [选项]      # 源码仓库或发布包内直接运行
 npm run wzai -- <命令> [选项]            # 仓库根目录 npm scripts
 npm start                                # 等价于 wzai start（未初始化会进入向导）
 ```
 
 npm 安装版首次 `wzai start` 会自动从 GitHub Releases 下载对应版本的预编译运行时到 `~/.wzai/runtime/`，无需安装 Go；源码仓库运行 `wzai build` / `wzai start` 需要 Go 1.26+。
+
+npm 包发布在 [`@wzai/cli`](https://www.npmjs.com/package/@wzai/cli)（`@wzai` 组织），全局安装后的命令名仍为 `wzai`。
 
 ## `wzai init`（别名 `onboard`）
 
@@ -33,7 +35,7 @@ wzai init --yes --provider deepseek --api-key sk-xxx --model deepseek-chat
 | 选项 | 说明 |
 | --- | --- |
 | `--dir <目录>` | 指定部署目录（等价于位置参数） |
-| `--mode bot\|core` | `bot` = wzai Bot + Human Agent（默认）；`core` = 仅 Maisaka 核心 |
+| `--mode bot\|core` | `bot` = wzai Bot + Human Agent（默认）；`core` = 仅 wzai 核心 |
 | `--provider` | `deepseek` / `openai` / `openrouter` / `siliconflow` / `ollama` / `custom` |
 | `--api-key <KEY>` | 模型服务 API Key（Ollama 可省略） |
 | `--model <模型>` | 模型名称 |
@@ -59,7 +61,7 @@ wzai start [部署目录] [--rebuild] [--quiet]
 1. 未初始化时：交互终端会自动进入向导；非交互环境会提示先运行 `wzai init`；
 2. 校验部署配置（缺失文件会报错并退出；占位符 API Key 会给出警告）；
 3. 解析可执行文件：
-   - 源码仓库：按需编译 Go 二进制到 `bin/`（完整模式 `wzai/cmd/wzai` → `bin/wzai-bot(.exe)`，核心模式根模块 `cmd/maibot` → `bin/maisaka(.exe)`）；
+   - 源码仓库：按需编译 Go 二进制到 `bin/`（完整模式 `wzai/cmd/wzai` → `bin/wzai-bot(.exe)`，核心模式根模块 `cmd/maibot` → `bin/wzai(.exe)`）；
    - GitHub 发布包：直接使用包内 `bin/` 预编译二进制；
    - npm 安装包：首次启动自动下载对应版本的发布包到 `~/.wzai/runtime/`；
 4. 自动设置 `WZAI_RESOURCE_DIR` 与 `WZAI_INSTANCE_DIR`，在部署目录启动；
@@ -88,7 +90,7 @@ wzai config wizard [部署目录]     # 重新运行配置向导
 > 仅源码仓库或完整发布包可用（npm 安装包不包含 Go 源码）。
 
 ```bash
-wzai build                 # 编译 wzai-bot 与 maisaka 到 bin/
+wzai build                 # 编译 wzai-bot 与 wzai 核心到 bin/
 wzai build --rebuild       # 强制重新编译
 wzai build --frontend      # 额外用 pnpm 构建 WebUI 前端并同步到 wzai/webui_dist
 wzai build --all           # 两者都做
