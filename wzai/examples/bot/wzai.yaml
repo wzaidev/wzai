@@ -13,7 +13,7 @@ log_level: info
 # plugin_configs:
 #   human:
 #     enabled: true
-#     instance_dir: human        # agent 实例目录（首次启动自动生成 config/）
+#     instance_dir: "."          # agent 实例目录（首次启动自动生成 config/）
 #     resource_dir: ""           # prompts/locales（默认进程工作目录）
 #     disable_webui: false       # agent WebUI 默认 :8010
 #     ignore_self: true

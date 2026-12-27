@@ -17,7 +17,7 @@ import (
 func TestParseConfig(t *testing.T) {
 	cfg, err := parseConfig(nil)
 	require.NoError(t, err)
-	if !cfg.Enabled || cfg.InstanceDir != "human" || cfg.MaxImageBytes != 8<<20 {
+	if !cfg.Enabled || cfg.InstanceDir != "." || cfg.MaxImageBytes != 8<<20 {
 		t.Fatalf("默认配置异常: %+v", cfg)
 	}
 

@@ -24,7 +24,7 @@
 //	plugin_configs:
 //	  human:
 //	    enabled: true
-//	    instance_dir: human        # aperson 实例目录（config/data/logs）
+//	    instance_dir: "."          # agent 实例目录（config/data/logs）
 //	    resource_dir: ""           # aperson 只读资源（prompts/locales）
 //	    disable_webui: false       # aperson WebUI 默认 :8010
 //	    ignore_self: true
@@ -123,7 +123,7 @@ type config struct {
 func defaultConfig() config {
 	return config{
 		Enabled:              true,
-		InstanceDir:          "human",
+		InstanceDir:          ".",
 		IgnoreSelf:           true,
 		FetchImages:          true,
 		MaxImageBytes:        8 << 20, // 8 MiB
