@@ -571,10 +571,20 @@ func (s *Service) apiAuthStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONReq(w, r, map[string]any{"enabled": false})
 		return
 	}
-	writeJSONReq(w, r, map[string]any{
+	data := map[string]any{
 		"enabled":           true,
 		"rootNeedsPassword": s.users.rootNeedsPassword(),
-	})
+	}
+	if s.accounts != nil {
+		if rs, err := s.accounts.GetRegistrationSettings(); err == nil && rs != nil {
+			data["registration_mode"] = rs.Mode
+			data["require_approval"] = rs.RequireApproval
+			data["im_require_approval"] = rs.IMRequireApproval
+			data["default_group"] = rs.DefaultGroup
+			data["im_default_group"] = rs.IMDefaultGroup
+		}
+	}
+	writeJSONReq(w, r, data)
 }
 
 // apiAuthSetupRoot initializes root's password (one-shot).
