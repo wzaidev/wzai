@@ -165,6 +165,11 @@ func TestBackgroundSubagentReturnsHandleAndReportsNextTurn(t *testing.T) {
 	assert.True(t, runner.sawBackground.Load(), "后台运行的 ctx 应带后台标记")
 
 	// 4. 结论在**下一轮**以 "[子代理完成]" 出现。
+	// 状态变为 completed 与完成回调入队之间有一个很短的窗口（run 解锁后才调用
+	// onFinished）；先等入队完成，避免负载高时在回调前把空队列取走。
+	require.Eventually(t, func() bool {
+		return rt.PendingToolResultCount() >= 1
+	}, 5*time.Second, 10*time.Millisecond, "完成回调应把子代理结论放入延迟队列")
 	deferred := rt.DrainPendingToolResults()
 	assert.Contains(t, deferred, "[子代理完成]", "延迟结果应带子代理完成标记，实际 %q", deferred)
 	assert.Contains(t, deferred, "子代理查到了三份资料", "延迟结果应含结论正文，实际 %q", deferred)

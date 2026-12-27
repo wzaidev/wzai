@@ -81,7 +81,12 @@ func TestCreateMakesTrulyIsolatedWorktree(t *testing.T) {
 
 	assert.DirExists(t, info.Path)
 	assert.NotEqual(t, parent, info.Path)
-	assert.Equal(t, filepath.Clean(parent), filepath.Clean(info.RepoRoot))
+	// Windows 上 t.TempDir() 可能返回 8.3 短路径，而 Git 返回长路径；按文件身份比较而不是字符串。
+	parentInfo, statErr := os.Stat(parent)
+	require.NoError(t, statErr)
+	repoRootInfo, statErr := os.Stat(info.RepoRoot)
+	require.NoError(t, statErr)
+	assert.True(t, os.SameFile(parentInfo, repoRootInfo), "RepoRoot 应指向原始仓库：%q != %q", parent, info.RepoRoot)
 	assert.NotContains(t, info.BaseCommit, "\n", "基准提交必须去除 Git 输出换行，否则后续 rev-list 会失效")
 	assert.True(t, strings.HasPrefix(branchName(t, info.Path), "wzai-subagent/"))
 	assert.FileExists(t, filepath.Join(info.Path, "README.md"), "worktree 应包含仓库基准内容")
