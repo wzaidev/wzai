@@ -15,6 +15,7 @@ import (
 
 	"github.com/wzai/wzai"
 	"github.com/wzai/wzai/internal/app"
+	humanagent "github.com/wzai/wzai/pkg/agent"
 
 	// builtin adapters (blank imports register them)
 	_ "github.com/wzai/wzai/adapter/onebotv11"
@@ -58,11 +59,16 @@ func runWith(args []string, host func() int) int {
 	}
 }
 
-// runHost 启动 Bot + Human Agent 宿主（保持原有 wzai.Start 行为与插件注册）。
-func runHost() int {
-	cwd, _ := os.Getwd()
+// hostRuntime 是 runHost 依赖的最小运行时接口，便于测试注入假宿主。
+type hostRuntime interface {
+	GetService(name string) (any, bool)
+	Stop(reason string)
+	Done() <-chan struct{}
+}
 
-	rt, err := wzai.Start(wzai.Options{
+// startHost 启动真实宿主；测试中替换为返回假宿主的函数。
+var startHost = func(cwd string, onRestart func(reason string)) (hostRuntime, error) {
+	return wzai.Start(wzai.Options{
 		CWD: cwd,
 		BuiltinPlugins: []wzai.Plugin{
 			pluginsystem.Plugin,
@@ -70,12 +76,53 @@ func runHost() int {
 			pluginhuman.Plugin,
 			pluginauth.Plugin,
 		},
-		OnRestart: func(reason string) {
-			slog.Info("restart requested", "reason", reason)
-		},
+		OnRestart: onRestart,
+	})
+}
+
+// hostSelfRestart 重新拉起宿主进程；与 core 子命令复用同一 selfRestart 实现，
+// 测试中可替换以验证退出码 42 语义。
+var hostSelfRestart = selfRestart
+
+// validateHumanService 校验 human 核心服务存在且运行中。
+func validateHumanService(getService func(name string) (any, bool)) error {
+	svc, ok := getService(wzai.HumanPluginName)
+	if !ok || svc == nil {
+		return fmt.Errorf("human 核心插件未启动：未注册 human 服务（请检查启动日志；纯核心模式请使用 `wzai core run`）")
+	}
+	stats, ok := svc.(interface {
+		Status() humanagent.Status
+	})
+	if !ok {
+		return fmt.Errorf("human 核心服务类型异常: %T", svc)
+	}
+	st := stats.Status()
+	if !st.Running {
+		return fmt.Errorf("human 核心插件未运行（instance=%s，请检查 agent 内核启动日志）", st.Instance)
+	}
+	return nil
+}
+
+// runHost 启动 Bot + Human Agent 宿主（保持原有 wzai.Start 行为与插件注册）。
+func runHost() int {
+	cwd, _ := os.Getwd()
+	restartCh := make(chan string, 1)
+
+	rt, err := startHost(cwd, func(reason string) {
+		select {
+		case restartCh <- reason:
+		default:
+		}
 	})
 	if err != nil {
 		slog.Error("start failed", "err", err)
+		return 1
+	}
+
+	if err := validateHumanService(rt.GetService); err != nil {
+		slog.Error("human core plugin unavailable", "err", err)
+		fmt.Fprintf(os.Stderr, "启动失败: %v\n", err)
+		rt.Stop("human unavailable")
 		return 1
 	}
 
@@ -83,10 +130,19 @@ func runHost() int {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sig)
 	select {
 	case <-sig:
 		fmt.Println()
 		rt.Stop("signal")
+	case <-restartCh:
+		slog.Info("restart requested, stopping host")
+		rt.Stop("restart")
+		if restartErr := hostSelfRestart(); restartErr != nil {
+			fmt.Fprintf(os.Stderr, "重启失败: %v\n", restartErr)
+			return 1
+		}
+		return restartExitCode
 	case <-rt.Done():
 		return 0
 	}

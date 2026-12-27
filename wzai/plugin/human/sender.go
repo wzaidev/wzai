@@ -73,7 +73,8 @@ func (s *humanSender) findBot(target humanagent.Target) *core.Bot {
 
 // Service 暴露给其他 wzai 插件。
 type Service struct {
-	Runtime *humanagent.Runtime
+	Runtime      *humanagent.Runtime
+	DisableWebUI bool
 }
 
 // Status 返回 agent 内核状态。
@@ -82,6 +83,31 @@ func (s *Service) Status() humanagent.Status {
 		return humanagent.Status{}
 	}
 	return s.Runtime.Status()
+}
+
+// Health 返回 human 插件的非敏感健康摘要（供宿主聚合与 WebUI 健康检查）。
+func (s *Service) Health() map[string]any {
+	st := s.Status()
+	loaded := s != nil && s.Runtime != nil
+	status := "unavailable"
+	if loaded {
+		if st.Running {
+			status = "running"
+		} else {
+			status = "stopped"
+		}
+	}
+	webuiEnabled := loaded && !s.DisableWebUI
+	return map[string]any{
+		"plugin":         pluginName,
+		"loaded":         loaded,
+		"running":        st.Running,
+		"status":         status,
+		"instance":       st.Instance,
+		"webui":          webuiEnabled,
+		"drivers":        st.Drivers,
+		"uptime_seconds": int64(st.Uptime.Seconds()),
+	}
 }
 
 // Inject 允许其他插件直接注入消息。

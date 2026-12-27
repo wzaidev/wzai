@@ -160,6 +160,8 @@ type RuntimeBridge struct {
 	Commands func() []any
 	// DedupStats returns cross-adapter dedup counters.
 	DedupStats func() map[string]any
+	// Health returns aggregate, non-sensitive health info merged into /api/health.
+	Health func() map[string]any
 }
 
 // PluginInfo is the webui view of a loaded plugin.
@@ -592,9 +594,7 @@ func (s *Service) Handler() http.Handler {
 func (s *Service) Routes() []Route {
 	return []Route{
 		// ---- public: health + auth bootstrap ----
-		{"GET /api/health", PermPublic, "健康检查（无需登录）", func(w http.ResponseWriter, r *http.Request) {
-			writeJSONReq(w, r, map[string]any{"ok": true, "time": time.Now().Unix()})
-		}, false, false},
+		{"GET /api/health", PermPublic, "健康检查（无需登录）", s.apiHealth, false, false},
 		{"GET /api/auth/status", PermPublic, "查询是否需要初始化 root 密码", s.apiAuthStatus, false, false},
 		{"POST /api/auth/setup-root", PermPublic, "初始化 root 密码（一次性）", s.apiAuthSetupRoot, false, false},
 		{"POST /api/auth/login", PermPublic, "账号密码登录", s.apiAuthLogin, false, false},
@@ -778,6 +778,22 @@ func (s *Service) apiInfo(w http.ResponseWriter, r *http.Request) {
 		"name":    "wzai webui",
 		"version": "1.0.0",
 	})
+}
+
+// apiHealth is the public health check. When a runtime bridge supplies an
+// aggregate health map, its (non-sensitive) fields are merged into the payload;
+// reserved fields ok/time cannot be overridden by the bridge.
+func (s *Service) apiHealth(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"ok": true, "time": time.Now().Unix()}
+	if s.Bridge != nil && s.Bridge.Health != nil {
+		for k, v := range s.Bridge.Health() {
+			if k == "ok" || k == "time" || v == nil {
+				continue
+			}
+			out[k] = v
+		}
+	}
+	writeJSONReq(w, r, out)
 }
 
 func (s *Service) apiPlugins(w http.ResponseWriter, r *http.Request) {

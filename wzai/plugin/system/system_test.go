@@ -206,6 +206,19 @@ func TestSystemCannotDisableItself(t *testing.T) {
 	assert.True(t, h.rt.Plugins().IsLoaded("system"), "system 插件必须仍在运行")
 }
 
+// TestSystemCannotDisableOrReloadHuman 验证 human 常驻核心插件在命令层受到保护。
+func TestSystemCannotDisableOrReloadHuman(t *testing.T) {
+	h := newHarness(t)
+
+	reply := h.send(t, event(adminUser, ".plugin disable human"))
+	assert.Contains(t, reply, "常驻核心插件", "禁用 human 必须返回清晰的核心插件保护错误")
+	assert.Contains(t, reply, "重启进程")
+
+	reply = h.send(t, event(adminUser, ".plugin reload human"))
+	assert.Contains(t, reply, "常驻核心插件", "重载 human 必须返回清晰的核心插件保护错误")
+	assert.Contains(t, reply, "重启进程")
+}
+
 // TestSystemReloadUnknownPlugin 验证重载不存在的插件会给出错误提示。
 func TestSystemReloadUnknownPlugin(t *testing.T) {
 	h := newHarness(t)

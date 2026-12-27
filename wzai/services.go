@@ -94,7 +94,13 @@ func (r *Runtime) webuiBridge() *servicewebui.RuntimeBridge {
 			return r.unloadPlugin(name)
 		},
 		ReloadPlugin: func(name string) error {
+			if err := ProtectedCorePluginError(name); err != nil {
+				return err
+			}
 			return r.reloadExternalPlugin(name)
+		},
+		Health: func() map[string]any {
+			return r.healthSummary()
 		},
 		AIUsage: func(rangeKey string) any {
 			svc, ok := r.GetService("ai")
@@ -126,6 +132,7 @@ func (r *Runtime) webuiBridge() *servicewebui.RuntimeBridge {
 				"log_level":    c.LogLevel,
 				"dedup":        c.Dedup,
 				"adapters":     keysOf(c.Adapters),
+				"human":        humanConfigSummary(c.PluginConfigs),
 			}
 		},
 		PluginCWDs: func(plugin string) []string {
@@ -326,6 +333,104 @@ func (r *Runtime) webuiBridge() *servicewebui.RuntimeBridge {
 			}
 		},
 	}
+}
+
+// healthSummary 汇总框架健康状态（非敏感信息）：human 内核、适配器数量、
+// WebUI 状态、已加载插件数量。
+func (r *Runtime) healthSummary() map[string]any {
+	human := map[string]any{
+		"plugin":  HumanPluginName,
+		"loaded":  false,
+		"running": false,
+		"status":  "unavailable",
+	}
+	if svc, ok := r.GetService(HumanPluginName); ok && svc != nil {
+		if h, ok := svc.(interface{ Health() map[string]any }); ok {
+			if m := h.Health(); m != nil {
+				human = m
+			}
+		}
+	}
+
+	r.mu.Lock()
+	runningAdapters := len(r.adapters)
+	configuredAdapters := len(r.cfg.Adapters)
+	r.mu.Unlock()
+
+	cfg := r.frameworkConfigSnapshot()
+	webuiEnabled := true
+	if m, ok := cfg.PluginConfigs["webui"].(map[string]any); ok {
+		if enabled, ok := m["enabled"].(bool); ok {
+			webuiEnabled = enabled
+		}
+	}
+	webuiPages := 0
+	if svc, ok := r.GetService("webui"); ok {
+		if web, ok := svc.(*servicewebui.Service); ok {
+			webuiPages = len(web.ListPages())
+		}
+	}
+
+	return map[string]any{
+		"human":    human,
+		"adapters": runningAdapters,
+		"adapters_detail": map[string]any{
+			"running":    runningAdapters,
+			"configured": configuredAdapters,
+			"available":  len(core.ListAdapterDefinitions()),
+		},
+		"webui": map[string]any{
+			"enabled": webuiEnabled,
+			"pages":   webuiPages,
+			"version": servicewebui.WebUIVersion,
+		},
+		"plugins": len(r.ListPlugins()),
+	}
+}
+
+// humanConfigSummary 提取 plugin_configs.human 的非敏感配置字段用于只读展示；
+// 名单类字段只暴露数量，避免把用户 ID / 群号直接展示到面板。
+func humanConfigSummary(pluginConfigs map[string]any) map[string]any {
+	out := map[string]any{}
+	if pluginConfigs == nil {
+		return out
+	}
+	m, ok := pluginConfigs[HumanPluginName].(map[string]any)
+	if !ok || m == nil {
+		return out
+	}
+	for _, key := range []string{
+		"enabled", "allow_headless", "instance_dir", "resource_dir",
+		"disable_webui", "ignore_self", "fetch_images", "max_image_bytes",
+		"max_triggers_per_window", "trigger_window_seconds", "dedup_window_seconds",
+		"group_cooldown_seconds", "dynamic_delay_enabled", "poke_cooldown_seconds",
+	} {
+		if v, ok := m[key]; ok {
+			out[key] = v
+		}
+	}
+	for key, countKey := range map[string]string{
+		"operators":        "operators_count",
+		"nicknames":        "nicknames_count",
+		"whitelist_groups": "whitelist_groups_count",
+		"blacklist_groups": "blacklist_groups_count",
+	} {
+		if v, ok := m[key]; ok {
+			switch list := v.(type) {
+			case []any:
+				out[countKey] = len(list)
+			case []string:
+				out[countKey] = len(list)
+			case string:
+				if list != "" {
+					out[countKey] = 1
+				} else {
+					out[countKey] = 0
+				}
+			}
+		}
+	}
+	return out
 }
 
 func keysOf(m map[string]any) []string {

@@ -51,6 +51,9 @@ import (
 
 const pluginName = "human"
 
+// humanAgentStart 抽成变量便于测试生命周期 context 的取消行为。
+var humanAgentStart = humanagent.Start
+
 // Plugin 是 wzai 插件入口。
 var Plugin = wzai.DefinePlugin(wzai.Plugin{
 	Name:        pluginName,
@@ -84,7 +87,10 @@ var Plugin = wzai.DefinePlugin(wzai.Plugin{
 
 // config 是插件配置。
 type config struct {
-	Enabled       bool
+	Enabled bool
+	// AllowHeadless 是显式逃生口：仅当 enabled=false 且 allow_headless=true 时
+	// 才允许跳过 human 内核启动（默认不允许，见 parseConfig）。
+	AllowHeadless bool
 	InstanceDir   string
 	ResourceDir   string
 	DisableWebUI  bool
@@ -156,14 +162,23 @@ func humanizeConfigFromConfig(c config) humanizeConfig {
 }
 
 // parseConfig 宽容解析 plugin_configs.human。
-func parseConfig(raw any) config {
+//
+// human 是 wzai 的常驻核心插件：enabled=false 不再静默跳过，而是返回明确错误。
+// 确需无 human 启动宿主时必须显式设置 allow_headless: true（逃生口，默认关闭）。
+func parseConfig(raw any) (config, error) {
 	cfg := defaultConfig()
 	m, ok := raw.(map[string]any)
 	if !ok {
-		return cfg
+		return cfg, nil
 	}
 	if v, ok := m["enabled"].(bool); ok {
 		cfg.Enabled = v
+	}
+	if v, ok := m["allow_headless"].(bool); ok {
+		cfg.AllowHeadless = v
+	}
+	if !cfg.Enabled && !cfg.AllowHeadless {
+		return cfg, fmt.Errorf("human 是 wzai 核心常驻插件，不能通过 plugin_configs.human.enabled=false 禁用；纯核心模式请使用 `wzai core run`，如确需无 human 启动宿主请显式设置 allow_headless: true")
 	}
 	if v, ok := m["instance_dir"].(string); ok && strings.TrimSpace(v) != "" {
 		cfg.InstanceDir = strings.TrimSpace(v)
@@ -180,43 +195,72 @@ func parseConfig(raw any) config {
 	if v, ok := m["fetch_images"].(bool); ok {
 		cfg.FetchImages = v
 	}
-	switch v := m["max_image_bytes"].(type) {
-	case int:
-		if v > 0 {
-			cfg.MaxImageBytes = int64(v)
-		}
-	case int64:
-		if v > 0 {
-			cfg.MaxImageBytes = v
-		}
-	case float64:
-		if v > 0 {
-			cfg.MaxImageBytes = int64(v)
-		}
+	if v, ok := configInt64(m["max_image_bytes"]); ok && v > 0 {
+		cfg.MaxImageBytes = v
 	}
 	cfg.Operators = parseStringList(m["operators"])
 	cfg.Nicknames = parseStringList(m["nicknames"])
 	cfg.BlacklistGroups = parseStringList(m["blacklist_groups"])
 	cfg.WhitelistGroups = parseStringList(m["whitelist_groups"])
-	if v, ok := m["max_triggers_per_window"].(float64); ok {
-		cfg.MaxTriggersPerWindow = int(v)
+	if v, ok := configInt(m["max_triggers_per_window"]); ok {
+		cfg.MaxTriggersPerWindow = v
 	}
-	if v, ok := m["trigger_window_seconds"].(float64); ok {
-		cfg.TriggerWindowSeconds = int(v)
+	if v, ok := configInt(m["trigger_window_seconds"]); ok {
+		cfg.TriggerWindowSeconds = v
 	}
-	if v, ok := m["dedup_window_seconds"].(float64); ok {
-		cfg.DedupWindowSeconds = int(v)
+	if v, ok := configInt(m["dedup_window_seconds"]); ok {
+		cfg.DedupWindowSeconds = v
 	}
-	if v, ok := m["group_cooldown_seconds"].(float64); ok {
-		cfg.GroupCooldownSeconds = int(v)
+	if v, ok := configInt(m["group_cooldown_seconds"]); ok {
+		cfg.GroupCooldownSeconds = v
 	}
 	if v, ok := m["dynamic_delay_enabled"].(bool); ok {
 		cfg.DynamicDelayEnabled = v
 	}
-	if v, ok := m["poke_cooldown_seconds"].(float64); ok {
-		cfg.PokeCooldownSeconds = int(v)
+	if v, ok := configInt(m["poke_cooldown_seconds"]); ok {
+		cfg.PokeCooldownSeconds = v
 	}
-	return cfg
+	return cfg, nil
+}
+
+// configInt64 统一处理 YAML/JSON 解码后的数值类型（int/int64/uint64/float64 等）。
+func configInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint:
+		return int64(v), true
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		return int64(v), true
+	case uint64:
+		return int64(v), true
+	case float64:
+		return int64(v), true
+	case float32:
+		return int64(v), true
+	}
+	return 0, false
+}
+
+// configInt 统一解析整数配置项。
+func configInt(raw any) (int, bool) {
+	v, ok := configInt64(raw)
+	if !ok {
+		return 0, false
+	}
+	return int(v), true
 }
 
 // parseStringList 宽容解析字符串列表。
@@ -259,22 +303,28 @@ type plugin struct {
 // setup 启动 agent 内核并订阅消息。
 func setup(ctx *wzai.Context) (func(), error) {
 	log := ctx.Logger()
-	cfg := parseConfig(ctx.Config().PluginConfigs[pluginName])
+	cfg, err := parseConfig(ctx.Config().PluginConfigs[pluginName])
+	if err != nil {
+		return nil, err
+	}
 	if !cfg.Enabled {
-		log.Info("human 插件已禁用（plugin_configs.human.enabled=false）")
+		// 只有显式 allow_headless: true 才会走到这里。
+		log.Info("human 插件已按 allow_headless 显式跳过启动（无 human 内核）")
 		return nil, nil
 	}
 
 	// WebUI 页面（配置项可在此编辑）。
 	_ = ctx.RegisterWebUIPage(webuiPage())
 
-	rt, err := humanagent.Start(context.Background(), humanagent.Options{
+	lifecycleCtx, cancelLifecycle := context.WithCancel(context.Background())
+	rt, err := humanAgentStart(lifecycleCtx, humanagent.Options{
 		InstanceDir:  cfg.InstanceDir,
 		ResourceDir:  cfg.ResourceDir,
 		DisableWebUI: cfg.DisableWebUI,
 		Sender:       &humanSender{ctx: ctx, log: log},
 	})
 	if err != nil {
+		cancelLifecycle()
 		return nil, fmt.Errorf("human: 启动 agent 内核失败: %w", err)
 	}
 
@@ -297,7 +347,10 @@ func setup(ctx *wzai.Context) (func(), error) {
 		p.registerCommands(),
 	}
 	// 暴露给其他插件（可选）。
-	_ = ctx.AddService(pluginName, &Service{Runtime: rt}, false)
+	_ = ctx.AddService(pluginName, &Service{
+		Runtime:      rt,
+		DisableWebUI: cfg.DisableWebUI,
+	}, false)
 
 	status := rt.Status()
 	log.Info("human agent 已启动",
@@ -311,6 +364,7 @@ func setup(ctx *wzai.Context) (func(), error) {
 			}
 		}
 		p.stopOnce.Do(func() { close(p.done) })
+		cancelLifecycle()
 		stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := rt.Stop(stopCtx); err != nil {

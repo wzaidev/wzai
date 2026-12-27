@@ -22,6 +22,7 @@ import (
 	"github.com/wzai/wzai/internal/app"
 	"github.com/wzai/wzai/internal/config"
 	"github.com/wzai/wzai/internal/paths"
+	humanagent "github.com/wzai/wzai/pkg/agent"
 )
 
 // testInstanceDir 是测试进程使用的临时实例目录，在 TestMain 里设置到环境变量。
@@ -315,6 +316,146 @@ func TestCoreRunExitCodes(t *testing.T) {
 	})
 	assert.Equal(t, 1, code)
 	assert.Contains(t, out, "重启失败")
+}
+
+// fakeHostRuntime 是 runHost 可注入的假宿主运行时。
+type fakeHostRuntime struct {
+	services    map[string]any
+	stopReasons []string
+	done        chan struct{}
+}
+
+func (f *fakeHostRuntime) GetService(name string) (any, bool) {
+	v, ok := f.services[name]
+	return v, ok
+}
+
+func (f *fakeHostRuntime) Stop(reason string) {
+	f.stopReasons = append(f.stopReasons, reason)
+}
+
+func (f *fakeHostRuntime) Done() <-chan struct{} {
+	if f.done == nil {
+		f.done = make(chan struct{})
+	}
+	return f.done
+}
+
+type fakeHumanService struct {
+	running bool
+}
+
+func (f fakeHumanService) Status() humanagent.Status {
+	return humanagent.Status{Running: f.running, Instance: "fake-instance"}
+}
+
+// TestRunHostFailsWhenHumanUnavailable 验证宿主启动后若 human 服务缺失或未运行，
+// 会关闭运行时、向 stderr 输出错误并返回非零退出码。
+func TestRunHostFailsWhenHumanUnavailable(t *testing.T) {
+	origStart := startHost
+	origRestart := hostSelfRestart
+	t.Cleanup(func() {
+		startHost = origStart
+		hostSelfRestart = origRestart
+	})
+	restartCalls := 0
+	hostSelfRestart = func() error { restartCalls++; return nil }
+
+	t.Run("服务缺失", func(t *testing.T) {
+		fake := &fakeHostRuntime{services: map[string]any{}}
+		startHost = func(cwd string, onRestart func(string)) (hostRuntime, error) {
+			return fake, nil
+		}
+		var code int
+		out := captureOutput(t, func() { code = runHost() })
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out, "human 核心插件未启动")
+		assert.Contains(t, out, "wzai core run")
+		assert.Equal(t, []string{"human unavailable"}, fake.stopReasons, "失败时必须关闭运行时")
+		assert.Equal(t, 0, restartCalls)
+	})
+
+	t.Run("内核未运行", func(t *testing.T) {
+		fake := &fakeHostRuntime{services: map[string]any{"human": fakeHumanService{running: false}}}
+		startHost = func(cwd string, onRestart func(string)) (hostRuntime, error) {
+			return fake, nil
+		}
+		var code int
+		out := captureOutput(t, func() { code = runHost() })
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out, "human 核心插件未运行")
+		assert.Equal(t, []string{"human unavailable"}, fake.stopReasons, "失败时必须关闭运行时")
+		assert.Equal(t, 0, restartCalls)
+	})
+}
+
+// TestRunHostRestartHook 验证 OnRestart 会真正停止宿主、尝试 selfRestart，
+// 并返回 CLI 约定的退出码 42（重启失败返回 1）。
+func TestRunHostRestartHook(t *testing.T) {
+	origStart := startHost
+	origRestart := hostSelfRestart
+	t.Cleanup(func() {
+		startHost = origStart
+		hostSelfRestart = origRestart
+	})
+
+	newRunningHost := func(onRestart func(string)) *fakeHostRuntime {
+		return &fakeHostRuntime{
+			services: map[string]any{"human": fakeHumanService{running: true}},
+		}
+	}
+
+	t.Run("重启成功返回42", func(t *testing.T) {
+		fake := newRunningHost(nil)
+		startHost = func(cwd string, onRestart func(string)) (hostRuntime, error) {
+			onRestart("test-restart")
+			return fake, nil
+		}
+		restartCalls := 0
+		hostSelfRestart = func() error { restartCalls++; return nil }
+		var code int
+		_ = captureOutput(t, func() { code = runHost() })
+		assert.Equal(t, restartExitCode, code)
+		assert.Equal(t, 42, code)
+		assert.Equal(t, 1, restartCalls)
+		assert.Equal(t, []string{"restart"}, fake.stopReasons, "重启前必须停止宿主")
+	})
+
+	t.Run("重启失败返回1", func(t *testing.T) {
+		fake := newRunningHost(nil)
+		startHost = func(cwd string, onRestart func(string)) (hostRuntime, error) {
+			onRestart("test-restart")
+			return fake, nil
+		}
+		restartCalls := 0
+		hostSelfRestart = func() error { restartCalls++; return errors.New("spawn failed") }
+		var code int
+		var out string
+		out = captureOutput(t, func() { code = runHost() })
+		assert.Equal(t, 1, code)
+		assert.Equal(t, 1, restartCalls)
+		assert.Contains(t, out, "重启失败")
+		assert.Equal(t, []string{"restart"}, fake.stopReasons)
+	})
+
+	t.Run("正常DONE返回0", func(t *testing.T) {
+		done := make(chan struct{})
+		close(done)
+		fake := &fakeHostRuntime{
+			services: map[string]any{"human": fakeHumanService{running: true}},
+			done:     done,
+		}
+		startHost = func(cwd string, onRestart func(string)) (hostRuntime, error) {
+			return fake, nil
+		}
+		restartCalls := 0
+		hostSelfRestart = func() error { restartCalls++; return nil }
+		var code int
+		_ = captureOutput(t, func() { code = runHost() })
+		assert.Equal(t, 0, code)
+		assert.Equal(t, 0, restartCalls)
+		assert.Empty(t, fake.stopReasons)
+	})
 }
 
 // TestUsageListsCoreCommands 验证顶层帮助列出默认启动与 core 入口。

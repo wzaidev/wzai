@@ -2,6 +2,7 @@ package wzai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,6 +17,21 @@ import (
 	servicehelp "github.com/wzai/wzai/service/help"
 	servicewebui "github.com/wzai/wzai/service/webui"
 )
+
+// HumanPluginName 是 wzai 常驻核心插件 human 的名称。
+const HumanPluginName = "human"
+
+// ErrHumanCorePlugin 表示尝试在运行期热卸载/重载/禁用 human 核心插件。
+var ErrHumanCorePlugin = errors.New("human 是常驻核心插件，不能热卸载/重载，请重启进程")
+
+// ProtectedCorePluginError 返回核心常驻插件保护错误；非核心插件返回 nil。
+// 供运行时生命周期方法与插件管理命令/WebUI 桥接共用同一判断与文案。
+func ProtectedCorePluginError(name string) error {
+	if name == HumanPluginName {
+		return ErrHumanCorePlugin
+	}
+	return nil
+}
 
 // Plugin is the plugin contract (mioku MiokuPlugin equivalent).
 type Plugin struct {
@@ -510,7 +526,17 @@ func (r *Runtime) syncHelpCatalog() {
 	hs.MergeCommands(merged)
 }
 
+// unloadPlugin 热卸载一个插件。human 是常驻核心插件，禁止热卸载。
 func (r *Runtime) unloadPlugin(name string) error {
+	if err := ProtectedCorePluginError(name); err != nil {
+		return err
+	}
+	return r.unloadPluginForShutdown(name)
+}
+
+// unloadPluginForShutdown 是进程关闭路径使用的卸载（允许卸载 human 并执行其
+// cleanup，释放 agent 内核资源）。
+func (r *Runtime) unloadPluginForShutdown(name string) error {
 	r.pluginMu.Lock()
 	entry, ok := r.plugins[name]
 	if ok {
@@ -537,8 +563,12 @@ func (r *Runtime) unloadPlugin(name string) error {
 }
 
 // reloadPlugin re-runs a plugin's setup in place. Builtin plugins are
-// supported (mioku behaviour) as well as external ones.
+// supported (mioku behaviour) as well as external ones. human 是常驻核心插件，
+// 禁止热重载（请重启进程）。
 func (r *Runtime) reloadPlugin(name string) error {
+	if err := ProtectedCorePluginError(name); err != nil {
+		return err
+	}
 	r.pluginMu.Lock()
 	entry, ok := r.plugins[name]
 	var p Plugin
@@ -578,6 +608,19 @@ func (r *Runtime) Stop(reason string) {
 		r.cron.Stop()
 		r.waiters.CancelAll()
 
+		// 先停止 adapter / 消息入口，再卸载插件：保证插件 cleanup 期间
+		// 不会有 adapter 继续投递消息，也不会向仍在运行的 adapter 之外发消息。
+		r.mu.Lock()
+		adapters := append([]core.Adapter{}, r.adapters...)
+		actxs := append([]*core.AdapterContext{}, r.adapterCtxs...)
+		r.mu.Unlock()
+		for i := len(adapters) - 1; i >= 0; i-- {
+			actxs[i].Logger().Info("stopping adapter")
+			if err := adapters[i].Stop(reason); err != nil {
+				r.logger.Error("adapter stop failed", "err", err)
+			}
+		}
+
 		r.pluginMu.Lock()
 		names := make([]string, 0, len(r.plugins))
 		for n := range r.plugins {
@@ -585,18 +628,8 @@ func (r *Runtime) Stop(reason string) {
 		}
 		r.pluginMu.Unlock()
 		for _, n := range names {
-			r.unloadPlugin(n)
-		}
-
-		r.mu.Lock()
-		adapters := r.adapters
-		actxs := r.adapterCtxs
-		r.mu.Unlock()
-		for i := len(adapters) - 1; i >= 0; i-- {
-			actxs[i].Logger().Info("stopping adapter")
-			if err := adapters[i].Stop(reason); err != nil {
-				r.logger.Error("adapter stop failed", "err", err)
-			}
+			// 关闭路径必须能卸载 human（含其 agent 内核 cleanup）。
+			r.unloadPluginForShutdown(n)
 		}
 		r.caps.Clear()
 		r.waiters.CancelAll()

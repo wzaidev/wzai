@@ -60,6 +60,10 @@ var Plugin = wzai.DefinePlugin(wzai.Plugin{
 						_, _ = c.Reply("用法: plugin reload <名称>", false)
 						return
 					}
+					if err := wzai.ProtectedCorePluginError(name); err != nil {
+						_, _ = c.Reply(err.Error(), false)
+						return
+					}
 					if err := ctx.Plugins().Reload(name); err != nil {
 						_, _ = c.Reply("重载失败: "+err.Error(), false)
 						return
@@ -72,6 +76,10 @@ var Plugin = wzai.DefinePlugin(wzai.Plugin{
 					}
 					if name == "system" {
 						_, _ = c.Reply("不能禁用系统插件", false)
+						return
+					}
+					if err := wzai.ProtectedCorePluginError(name); err != nil {
+						_, _ = c.Reply(err.Error(), false)
 						return
 					}
 					if err := ctx.Plugins().Disable(name); err != nil {
