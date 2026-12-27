@@ -75,12 +75,9 @@ jobs:
             mkdir -p "${bundle}/cli"
             cp -R cli/bin cli/src cli/package.json cli/README.md "${bundle}/cli/"
 
-            echo "Building wzai-bot for ${os}/${arch}..."
+            echo "Building wzai for ${os}/${arch}..."
             (cd wzai && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
-              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai-bot${exe}" ./cmd/wzai)
-            echo "Building wzai core for ${os}/${arch}..."
-            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
-              go build -trimpath -ldflags "-s -w" -o "${bundle}/bin/wzai${exe}" ./cmd/maibot
+              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai${exe}" ./cmd/wzai)
 
             if [ "$fmt" = "zip" ]; then
               (cd dist && zip -qr "${name}.zip" "${name}")
@@ -185,7 +182,7 @@ jobs:
             echo "- npm 包：\`npm install -g @wzai/cli\`（或 \`npx @wzai/cli init\`）"
             echo "- 各平台发布包：\`wzai-${TAG}-<os>-<arch>.zip/.tar.gz\`"
             echo "- CLI tarball：\`wzai-cli-*.tgz\`（\`npm install -g ./wzai-cli-*.tgz\`）"
-            echo "- 发布包内含预编译二进制、\`resources/\`、\`templates/\` 与 \`cli/\`，无需安装 Go 即可运行。"
+            echo "- 发布包内含统一二进制 \`bin/wzai(.exe)\`（默认启动 Bot + Human Agent，\`wzai core ...\` 提供核心子命令）、\`resources/\`、\`templates/\` 与 \`cli/\`，无需安装 Go 即可运行。"
             echo ""
             echo "### 校验与升级"
             echo ""
