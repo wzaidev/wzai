@@ -1,19 +1,52 @@
 // adapter_stdin.c — example external wzai *adapter* (kind "adapter") in pure C.
 //
-// It registers a second console adapter named "stdin_c". Config comes from
-// wzai.yaml: adapters.stdin_c.instances[]. Instances only have one optional
-// field "nick". On adapter.start it emits bot_connected; the host then
-// dispatches no further work (this demo never receives stdin lines — see
-// adapter/stdin for the real builtin console adapter). It demonstrates the
-// full ABI: register/schema/validate/start/stop/instances/send.
+// It registers an adapter named "stdin_c". Config comes from wzai.yaml:
+//   adapters:
+//     stdin_c:
+//       instances:
+//         - nick: stdin_c
 //
-// Build (Windows, mingw-w64):
-//   gcc -shared -o plugins_ext/stdin_c.dll examples/plugins/adapter_stdin_c/adapter_stdin.c
+// Protocol demonstrated:
+//   - plugin.register returns kind:"adapter" and a config schema.
+//   - adapter.validate requires an "instances" array.
+//   - adapter.start returns a batch of host calls in the response "host"
+//     array: adapter.emit bot_connected registers the bot with the host.
+//   - adapter.send logs the outgoing message to stderr, returns a SentMessage
+//     in "result", and emits an adapter.emit log call in the response "host"
+//     array (proving host calls are served from adapter.* responses too).
+//   - adapter.stop emits bot_disconnected through the response "host" array.
+//   - adapter.instances returns a bare JSON array of AdapterInstanceInfo.
+//
+// Real stdin reading (limitation):
+//   A background thread can only call the host when the host supplied a
+//   non-zero host->plugin call_fn in host_api_t (cgo builds do; no-cgo builds
+//   pass 0). With call_fn == 0 the plugin has no way to synchronously call the
+//   host from an arbitrary thread, so this demo does not spawn a reader thread
+//   and instead expects the host to drive it via adapter.* calls. On such
+//   builds a plugin can still queue lines and return them as a "host" array
+//   in its next response, or use the "host.call" method through a host bridge.
+//   For a full stdin console adapter see the builtin adapter/stdin package.
+//
+// Build:
+//   Windows (mingw-w64):
+//     gcc -shared -o plugins_ext/stdin_c.dll examples/plugins/adapter_stdin_c/adapter_stdin.c
+//   Linux:
+//     gcc -shared -fPIC -o plugins_ext/stdin_c.so examples/plugins/adapter_stdin_c/adapter_stdin.c
+//   macOS:
+//     clang -shared -fPIC -o plugins_ext/stdin_c.dylib examples/plugins/adapter_stdin_c/adapter_stdin.c
+//
+// See examples/plugins/README.md for more details.
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#define WZAI_EXPORT __declspec(dllexport)
+#else
+#define WZAI_EXPORT __attribute__((visibility("default")))
+#endif
 
 typedef struct {
     uint64_t abi;
@@ -28,14 +61,18 @@ typedef struct {
 } plugin_api_t;
 
 static host_api_t* g_host = NULL;
+static int g_started = 0;
+static unsigned long g_send_count = 0;
+static char g_send_response[1024];
 
-const char* plugin_call(const char* method, const char* payload);
-void plugin_shutdown(void);
+WZAI_EXPORT const char* plugin_call(const char* method, const char* payload);
+WZAI_EXPORT void plugin_shutdown(void);
 
-__declspec(dllexport)
+WZAI_EXPORT
 int wzai_plugin_init(const host_api_t* host, plugin_api_t** out) {
     g_host = (host_api_t*)host;
     plugin_api_t* api = (plugin_api_t*)calloc(1, sizeof(plugin_api_t));
+    if (!api) return 1;
     api->abi = 1;
     api->call_fn = (uintptr_t)plugin_call;
     api->shut_fn = (uintptr_t)plugin_shutdown;
@@ -57,8 +94,10 @@ static const char* REGISTER_JSON =
     "}"
     "}";
 
-__declspec(dllexport)
+WZAI_EXPORT
 const char* plugin_call(const char* method, const char* payload) {
+    (void)payload;
+
     if (strcmp(method, "plugin.register") == 0) {
         return REGISTER_JSON;
     }
@@ -68,24 +107,67 @@ const char* plugin_call(const char* method, const char* payload) {
         return "{\"error\":\"stdin_c: adapters.stdin_c.instances is required\"}";
     }
     if (strcmp(method, "adapter.start") == 0) {
-        // Bots are registered via adapter.emit batched host calls:
-        return "{\"result\":\"ok\",\"host\":[{\"id\":\"e1\",\"method\":\"adapter.emit\",\"payload\":{\"action\":\"bot_connected\",\"bot_id\":\"stdin_c\",\"nickname\":\"stdin_c\"}}]}";
+        // Bots are registered via adapter.emit batched host calls. The host
+        // serves this "host" array synchronously while handling adapter.start.
+        g_started = 1;
+        return "{"
+            "\"result\":\"ok\","
+            "\"host\":["
+              "{\"id\":\"start-bot\",\"method\":\"adapter.emit\","
+               "\"payload\":{\"action\":\"bot_connected\",\"bot_id\":\"stdin_c\","
+                            "\"nickname\":\"stdin_c\"}},"
+              "{\"id\":\"start-log\",\"method\":\"adapter.emit\","
+               "\"payload\":{\"action\":\"log\",\"msg\":\"stdin_c adapter started\"}}"
+            "]"
+        "}";
     }
     if (strcmp(method, "adapter.stop") == 0) {
-        return "{\"ok\":true}";
+        g_started = 0;
+        return "{"
+            "\"result\":\"ok\","
+            "\"host\":["
+              "{\"id\":\"stop-bot\",\"method\":\"adapter.emit\","
+               "\"payload\":{\"action\":\"bot_disconnected\",\"bot_id\":\"stdin_c\","
+                            "\"reason\":\"adapter.stop\"}}"
+            "]"
+        "}";
     }
     if (strcmp(method, "adapter.instances") == 0) {
+        // Bare JSON array (not wrapped in a response envelope).
         return "[{\"name\":\"console\",\"bot_id\":\"stdin_c\",\"online\":true}]";
     }
     if (strcmp(method, "adapter.send") == 0) {
-        // In a real adapter we would print to the console here.
-        return "{\"message_id\":\"0\"}";
+        // A real adapter would print the message to the console/stdin here.
+        // Demo: log to stderr, record the call, and return both a result and
+        // an adapter.emit log host call.
+        fprintf(stderr, "[stdin_c] adapter.send: %s\n", payload ? payload : "");
+        g_send_count++;
+        snprintf(g_send_response, sizeof(g_send_response),
+            "{"
+              "\"result\":{\"message_id\":\"stdin_c-%lu\"},"
+              "\"host\":["
+                "{\"id\":\"send-log\",\"method\":\"adapter.emit\","
+                 "\"payload\":{\"action\":\"log\",\"msg\":\"stdin_c send handled\"}}"
+              "]"
+            "}",
+            g_send_count);
+        return g_send_response;
     }
-    if (strcmp(method, "plugin.setup") == 0 || strcmp(method, "plugin.shutdown") == 0) {
+    if (strcmp(method, "adapter.api") == 0) {
+        return "{\"result\":{\"ok\":true}}";
+    }
+    if (strcmp(method, "plugin.setup") == 0) {
+        return "{\"ok\":true}";
+    }
+    if (strcmp(method, "plugin.shutdown") == 0) {
+        g_started = 0;
         return "{\"ok\":true}";
     }
     return "{\"error\":\"unknown method\"}";
 }
 
-__declspec(dllexport)
-void plugin_shutdown(void) {}
+WZAI_EXPORT
+void plugin_shutdown(void) {
+    // Keep in sync with the plugin.shutdown RPC path above.
+    g_started = 0;
+}

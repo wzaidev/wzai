@@ -18,6 +18,9 @@ type InMemoryPlugin struct {
 // without a native compiler on the host.
 func NewInMemory(imp *InMemoryPlugin) *Handle {
 	h := &Handle{info: imp.info}
+	// Register a host slot just like Host.Load does, so in-memory plugins can
+	// use the same host.call bridge as native ones.
+	h.hostSlot = newHostSlot(h)
 	h.callPluginFn = func(method, payload string) (string, error) {
 		res, err := imp.Handle(method, json.RawMessage(payload))
 		if err != nil {

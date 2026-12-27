@@ -31,7 +31,7 @@ func (b *botConn) dispatchPrivateMessage(cli *lcgq.Client, e *lcgqevent.PrivateM
 		Adapter:     adapterName,
 		BotID:       bot.ID,
 		Bot:         bot,
-		Time:        time.Now().UnixMilli(),
+		Time:        time.Now().Unix(),
 		Raw:         e,
 		MessageType: "private",
 		UserID:      userID,
@@ -79,7 +79,7 @@ func (b *botConn) dispatchGroupMessage(cli *lcgq.Client, e *lcgqevent.GroupMessa
 		Adapter:     adapterName,
 		BotID:       bot.ID,
 		Bot:         bot,
-		Time:        time.Now().UnixMilli(),
+		Time:        time.Now().Unix(),
 		Raw:         e,
 		MessageType: "group",
 		UserID:      userID,
@@ -93,12 +93,6 @@ func (b *botConn) dispatchGroupMessage(cli *lcgq.Client, e *lcgqevent.GroupMessa
 			Role:     role,
 		},
 		Message: msg,
-	}
-	if bot.ID != "" && ev.UserID == bot.ID {
-		return // ignore our own mirrored message
-	}
-	if bot.ID != "" && ev.UserID == bot.ID {
-		return // ignore our own mirrored message
 	}
 	b.actx.Dispatch(ev)
 }
@@ -116,7 +110,7 @@ func (b *botConn) dispatchNotice(noticeType, subType, userID, groupID, operatorI
 		Adapter:    adapterName,
 		BotID:      bot.ID,
 		Bot:        bot,
-		Time:       time.Now().UnixMilli(),
+		Time:       time.Now().Unix(),
 		Raw:        raw,
 		NoticeType: noticeType,
 		SubType:    subType,
@@ -140,7 +134,7 @@ func (b *botConn) dispatchRequest(reqType, subType, userID, groupID, flag, comme
 		Adapter:     adapterName,
 		BotID:       bot.ID,
 		Bot:         bot,
-		Time:        time.Now().UnixMilli(),
+		Time:        time.Now().Unix(),
 		Raw:         raw,
 		RequestType: reqType,
 		SubType:     subType,

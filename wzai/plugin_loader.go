@@ -95,8 +95,10 @@ func (r *Runtime) scanExternalPlugins() []Plugin {
 }
 
 // externalDisabled reports whether config explicitly disables a plugin.
+// Configs loaded from YAML/JSON default an omitted `enabled` to true, so only
+// an explicit `enabled: false` yields false here.
 func (r *Runtime) externalDisabled(name string) bool {
-	if r.cfg.External == nil {
+	if r.cfg == nil || r.cfg.External == nil {
 		return false
 	}
 	ec, ok := r.cfg.External[name]
@@ -113,10 +115,17 @@ func (r *Runtime) loadExternalPlugins() ([]Plugin, error) {
 // Events are forwarded to the plugin over JSON-RPC as serialized *core.Event;
 // plugin->host calls (reply/send/log/getConfig/getService) are served here.
 func (r *Runtime) wrapExternalPlugin(info pluginhost.PluginInfo, handle *pluginhost.Handle) Plugin {
+	priority := 0
+	if r.cfg != nil && r.cfg.External != nil {
+		if ec, ok := r.cfg.External[info.Name]; ok {
+			priority = ec.Priority
+		}
+	}
 	p := DefinePlugin(Plugin{
 		Name:        info.Name,
 		Version:     info.Version,
 		Description: info.Description,
+		Priority:    priority,
 	})
 
 	// host call handler served to the plugin
@@ -202,6 +211,9 @@ func (r *Runtime) wrapExternalPlugin(info pluginhost.PluginInfo, handle *pluginh
 	p.Setup = func(ctx *Context) (func(), error) {
 		cfgJSON, _ := json.Marshal(r.externalConfig(info.Name))
 		if err := handle.Setup(cfgJSON); err != nil {
+			// No cleanup will be registered when setup fails; release the
+			// handle so its plugin.shutdown still runs exactly once.
+			handle.Unload()
 			return nil, fmt.Errorf("external plugin %s setup: %w", info.Name, err)
 		}
 
@@ -221,6 +233,8 @@ func (r *Runtime) wrapExternalPlugin(info pluginhost.PluginInfo, handle *pluginh
 		})
 
 		return func() {
+			// Shutdown is delivered once; Unload is idempotent and also calls
+			// Shutdown as a fallback if the handle was never shut down here.
 			handle.Shutdown()
 			handle.Unload()
 		}, nil
@@ -230,7 +244,7 @@ func (r *Runtime) wrapExternalPlugin(info pluginhost.PluginInfo, handle *pluginh
 
 // externalConfig returns the per-plugin config map from `external.<name>.config`.
 func (r *Runtime) externalConfig(name string) map[string]any {
-	if r.cfg.External == nil {
+	if r.cfg == nil || r.cfg.External == nil {
 		return map[string]any{}
 	}
 	if ec, ok := r.cfg.External[name]; ok && ec.Config != nil {

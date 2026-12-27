@@ -51,6 +51,10 @@ type Handle struct {
 	nextID       atomic.Uint64
 	hostSlot     uint64
 	callPluginFn func(method, payload string) (string, error) // in-memory override
+
+	// shutdownOnce / unloadOnce make plugin.shutdown and Unload exactly-once.
+	shutdownOnce sync.Once
+	unloadOnce   sync.Once
 }
 
 // Host manages all loaded external plugins.
@@ -229,12 +233,32 @@ func (x *Handle) CallPlugin(method string, payload []byte) (json.RawMessage, err
 	return json.RawMessage(res), err
 }
 
-// Shutdown asks the plugin to clean up.
+// HostSlot returns the numeric slot this handle is registered under for
+// host.call routing (0 when the handle is not registered in the slot table).
+func (x *Handle) HostSlot() uint64 {
+	if x == nil {
+		return 0
+	}
+	return x.hostSlot
+}
+
+// Shutdown asks the plugin to clean up. It is delivered at most once per
+// handle; an explicit Shutdown followed by Unload does not call the plugin
+// twice.
 func (x *Handle) Shutdown() {
-	if x.closed.Load() {
+	if x == nil {
 		return
 	}
-	_, _ = x.callPlugin(pluginabi.MethodPluginShutdown, "")
+	x.shutdownOnce.Do(func() {
+		if x.closed.Load() {
+			return
+		}
+		if _, err := x.callPlugin(pluginabi.MethodPluginShutdown, ""); err != nil {
+			if x.logger != nil {
+				x.logger.Warn("plugin shutdown failed", "plugin", x.pluginName(), "err", err)
+			}
+		}
+	})
 }
 
 // Closed reports whether the handle has been unloaded (or closed).
@@ -249,27 +273,29 @@ func (x *Handle) Closed() bool {
 
 // Unload shuts down and frees the library.
 func (x *Handle) Unload() {
-	// closed.Swap 保证关闭是幂等的：第二次调用直接返回，不会重复
-	// 关闭插件或重复释放模块。
-	if x.closed.Swap(true) {
+	if x == nil {
 		return
 	}
-	// 注意顺序：closed 已经置位，因此这里的 Shutdown() 会被
-	// 「plugin closed」短路掉 —— 这与改动前的行为完全一致
-	// （原来也是先 Swap(true) 再 Shutdown()）。
-	// 真正需要通知插件优雅退出时，调用方应在 Unload 之前先调 Shutdown()。
-	x.Shutdown()
-	x.mu.Lock()
-	lib := x.lib
-	x.mu.Unlock()
-	if lib != nil {
-		// lib.close 对 Go c-shared 插件**不会**调用 FreeLibrary，
-		// 详见 loader_windows.go / loader_unix.go 的注释。
-		lib.close()
-	}
-	if x.hostSlot != 0 {
-		freeHostSlot(x.hostSlot)
-	}
+	// unloadOnce makes Unload idempotent, including concurrent callers:
+	// the second caller blocks until the first finishes and then returns.
+	x.unloadOnce.Do(func() {
+		// Deliver plugin.shutdown while the handle is still open, then mark it
+		// closed. Shutdown is itself once-only, so a caller that already called
+		// Shutdown before Unload does not deliver it twice.
+		x.Shutdown()
+		x.closed.Store(true)
+		x.mu.Lock()
+		lib := x.lib
+		x.mu.Unlock()
+		if lib != nil {
+			// lib.close 对 Go c-shared 插件**不会**调用 FreeLibrary，
+			// 详见 loader_windows.go / loader_unix.go 的注释。
+			lib.close()
+		}
+		if x.hostSlot != 0 {
+			freeHostSlot(x.hostSlot)
+		}
+	})
 }
 
 // callPlugin 是宿主调用第三方插件的唯一边界。
@@ -280,6 +306,13 @@ func (x *Handle) Unload() {
 func (x *Handle) callPlugin(method, payload string) (res string, err error) {
 	if x.closed.Load() {
 		return "", fmt.Errorf("plugin closed")
+	}
+	if method == pluginabi.MethodHostCall {
+		// Plugin -> host fallback channel. Intercept before touching the
+		// plugin's own call entry so no plugin-specific call is needed.
+		return pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
+			return x.dispatchHostCall(payload)
+		})
 	}
 	x.mu.Lock()
 	api := x.api
@@ -318,20 +351,84 @@ func (x *Handle) callPlugin(method, payload string) (res string, err error) {
 		default:
 			res, err = lib.callPlugin(api, method, payload)
 		}
-		if err == nil && (method == pluginabi.MethodEventDispatch || method == pluginabi.MethodPluginSetup) {
-			// plugin may answer with host-call requests batched in the response;
-			// convention: response is JSON with optional "host" array of requests.
-			var env struct {
-				Result json.RawMessage        `json:"result"`
-				Host   []pluginabi.RPCRequest `json:"host"`
-				Error  string                 `json:"error"`
-			}
-			if json.Unmarshal([]byte(res), &env) == nil && len(env.Host) > 0 {
-				x.serveHostCalls(env.Host)
-			}
+		if err == nil {
+			// Every plugin response may be a protocol envelope carrying a
+			// batched "host" array, an "error", and/or a "result". Handling it
+			// uniformly makes adapter.* responses (start/send/stop/...) deliver
+			// adapter.emit host calls just like event.dispatch/plugin.setup.
+			res, err = x.processPluginResponse(method, res)
 		}
 		return res, err
 	})
+}
+
+// processPluginResponse parses the optional JSON response envelope:
+//
+//	{"result": ..., "host": [RPCRequest...], "error": "..."}
+//
+// Batched host calls are served synchronously; a non-empty error is returned
+// as a Go error; a non-null result replaces the raw envelope. Responses that
+// are not JSON objects (e.g. adapter.instances returning a bare array) pass
+// through unchanged.
+func (x *Handle) processPluginResponse(method, res string) (string, error) {
+	trimmed := strings.TrimSpace(res)
+	if trimmed == "" || trimmed[0] != '{' {
+		return res, nil
+	}
+	var env struct {
+		Result json.RawMessage        `json:"result"`
+		Host   []pluginabi.RPCRequest `json:"host"`
+		Error  string                 `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		return res, nil
+	}
+	if len(env.Host) > 0 {
+		x.serveHostCalls(env.Host)
+	}
+	if env.Error != "" {
+		return "", fmt.Errorf("plugin %s %s: %s", x.pluginName(), method, env.Error)
+	}
+	if len(env.Result) > 0 && string(env.Result) != "null" {
+		return string(env.Result), nil
+	}
+	return res, nil
+}
+
+// dispatchHostCall serves the plugin -> host "host.call" fallback method.
+// The payload identifies the sender's host slot, the host method, an optional
+// request id and the inner payload. It returns an RPCResponse JSON document.
+func (x *Handle) dispatchHostCall(payload string) (string, error) {
+	var reqPayload pluginabi.HostCallRequest
+	if err := json.Unmarshal([]byte(payload), &reqPayload); err != nil {
+		return "", fmt.Errorf("host.call: bad payload: %w", err)
+	}
+	if reqPayload.Method == "" {
+		return "", fmt.Errorf("host.call: missing method")
+	}
+	hostSlotsMu.Lock()
+	target := hostSlots[reqPayload.Slot]
+	hostSlotsMu.Unlock()
+	if target == nil {
+		return "", fmt.Errorf("host.call: invalid slot %d", reqPayload.Slot)
+	}
+	target.mu.Lock()
+	fn := target.onCall
+	target.mu.Unlock()
+	if fn == nil {
+		return "", fmt.Errorf("host.call: no host call handler for slot %d", reqPayload.Slot)
+	}
+	req := pluginabi.RPCRequest{
+		ID:      reqPayload.ID,
+		Method:  reqPayload.Method,
+		Payload: reqPayload.Payload,
+	}
+	resp := invokeHostCall(fn, req, target.logger, target.pluginName())
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		return "", fmt.Errorf("host.call: encode response: %w", err)
+	}
+	return string(raw), nil
 }
 
 // pluginName 返回插件名（未注册时退化为路径），仅用于日志与错误信息。
@@ -358,18 +455,24 @@ func (x *Handle) serveHostCalls(reqs []pluginabi.RPCRequest) {
 	}
 	for _, req := range reqs {
 		// 每次调用独立 recover：单个请求出错不影响后续请求。
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					if x.logger != nil {
-						x.logger.Error("plugin host-call panic contained",
-							"plugin", x.pluginName(), "method", req.Method, "err", r)
-					}
-				}
-			}()
-			fn(req)
-		}()
+		_ = invokeHostCall(fn, req, x.logger, x.pluginName())
 	}
+}
+
+// invokeHostCall invokes a host callback with panic containment. A panic is
+// converted into an RPCResponse error so synchronous callers (host.call) get
+// a structured reply instead of crashing the host.
+func invokeHostCall(fn HostCallHandler, req pluginabi.RPCRequest, logger *slog.Logger, plugin string) (resp pluginabi.RPCResponse) {
+	defer func() {
+		if r := recover(); r != nil {
+			if logger != nil {
+				logger.Error("plugin host-call panic contained",
+					"plugin", plugin, "method", req.Method, "err", r)
+			}
+			resp = pluginabi.RPCResponse{ID: req.ID, Error: fmt.Sprintf("host callback panic: %v", r)}
+		}
+	}()
+	return fn(req)
 }
 
 // hostCall is invoked from the C trampoline (cgo builds): (slot, method,

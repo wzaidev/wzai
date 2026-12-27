@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"sync"
 
 	"github.com/wzai/wzai/core"
 	"github.com/wzai/wzai/pluginabi"
@@ -65,15 +66,24 @@ type externalAdapter struct {
 	logger *slog.Logger
 
 	actx *core.AdapterContext
+	mu   sync.Mutex
 	bots map[string]*core.Bot
 }
 
 func (a *externalAdapter) Name() string { return a.name }
 
 func (a *externalAdapter) Start(actx *core.AdapterContext) error {
+	if a.logger == nil {
+		a.logger = slog.Default()
+	}
 	a.actx = actx
+	a.mu.Lock()
 	a.bots = map[string]*core.Bot{}
+	a.mu.Unlock()
 
+	// Install the host-call handler before adapter.start: the plugin may
+	// answer with a batched "host" array (e.g. adapter.emit bot_connected)
+	// that Handle.callPlugin serves synchronously while parsing the response.
 	a.handle.SetHostCallHandler(func(req pluginabi.RPCRequest) pluginabi.RPCResponse {
 		switch req.Method {
 		case pluginabi.MethodHostLog:
@@ -96,6 +106,8 @@ func (a *externalAdapter) Start(actx *core.AdapterContext) error {
 	if err != nil {
 		return err
 	}
+	// CallPlugin already converts envelope errors, but keep tolerating
+	// direct {"error":...} responses from older plugins.
 	var resp struct {
 		Error string `json:"error"`
 	}
@@ -109,11 +121,21 @@ func (a *externalAdapter) Start(actx *core.AdapterContext) error {
 
 func (a *externalAdapter) Stop(reason string) error {
 	payload, _ := json.Marshal(map[string]any{"reason": reason})
-	_, _ = a.handle.CallPlugin(pluginabi.MethodAdapterStop, payload)
+	if _, err := a.handle.CallPlugin(pluginabi.MethodAdapterStop, payload); err != nil && a.logger != nil {
+		a.logger.Warn("external adapter stop failed", "adapter", a.name, "err", err)
+	}
+	a.mu.Lock()
+	bots := make([]*core.Bot, 0, len(a.bots))
 	for _, b := range a.bots {
-		a.actx.EmitBotDisconnected(b, reason)
+		bots = append(bots, b)
 	}
 	a.bots = map[string]*core.Bot{}
+	a.mu.Unlock()
+	if a.actx != nil {
+		for _, b := range bots {
+			a.actx.EmitBotDisconnected(b, reason)
+		}
+	}
 	return nil
 }
 
@@ -124,10 +146,20 @@ func (a *externalAdapter) Instances() []core.AdapterInstanceInfo {
 		return nil
 	}
 	var out []core.AdapterInstanceInfo
-	if json.Unmarshal(res, &out) != nil {
-		return nil
+	if json.Unmarshal(res, &out) == nil {
+		return out
 	}
-	return out
+	// Tolerate a wrapped {"result":[...]} response if a plugin sends one
+	// explicitly without going through the result unwrapping path.
+	var env struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if json.Unmarshal(res, &env) == nil && len(env.Result) > 0 {
+		if json.Unmarshal(env.Result, &out) == nil {
+			return out
+		}
+	}
+	return nil
 }
 
 // adapterEmitPayload is the plugin -> host adapter.emit payload.
@@ -182,15 +214,32 @@ func (a *externalAdapter) handleEmit(payload json.RawMessage) {
 				return err
 			}
 			if out != nil && len(res) > 0 {
+				// Keep protocol errors from {"error":...}-style responses even
+				// if CallPlugin did not unwrap them.
+				var resp struct {
+					Error string `json:"error"`
+				}
+				if json.Unmarshal(res, &resp) == nil && resp.Error != "" {
+					return errors.New(resp.Error)
+				}
 				return json.Unmarshal(res, out)
 			}
 			return nil
 		}
+		a.mu.Lock()
 		a.bots[bot.ID] = bot
-		a.actx.RegisterBot(bot)
+		a.mu.Unlock()
+		if a.actx != nil {
+			a.actx.RegisterBot(bot)
+		}
 	case "bot_disconnected":
-		if bot, ok := a.bots[p.BotID]; ok {
+		a.mu.Lock()
+		bot, ok := a.bots[p.BotID]
+		if ok {
 			delete(a.bots, p.BotID)
+		}
+		a.mu.Unlock()
+		if ok && a.actx != nil {
 			a.actx.EmitBotDisconnected(bot, p.Reason)
 		}
 	case "event":
@@ -200,7 +249,9 @@ func (a *externalAdapter) handleEmit(payload json.RawMessage) {
 		}
 		a.dispatchEvent(m)
 	case "log":
-		a.logger.Info("[ext-adapter] " + p.Msg)
+		if a.logger != nil {
+			a.logger.Info("[ext-adapter] " + p.Msg)
+		}
 	}
 }
 
@@ -213,6 +264,7 @@ func (a *externalAdapter) dispatchEvent(m map[string]any) {
 		return ""
 	}
 	botID := getS("bot_id")
+	a.mu.Lock()
 	bot := a.bots[botID]
 	if bot == nil {
 		for _, b := range a.bots {
@@ -220,6 +272,7 @@ func (a *externalAdapter) dispatchEvent(m map[string]any) {
 			break
 		}
 	}
+	a.mu.Unlock()
 
 	kind := getS("kind")
 	if kind == "" {
@@ -283,7 +336,9 @@ func (a *externalAdapter) dispatchEvent(m map[string]any) {
 		Comment:     getS("comment"),
 		MetaType:    getS("meta_event_type"),
 	}
-	a.actx.Dispatch(ev)
+	if a.actx != nil {
+		a.actx.Dispatch(ev)
+	}
 }
 
 func splitDot(s string) []string {

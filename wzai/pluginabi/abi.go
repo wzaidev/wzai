@@ -27,6 +27,11 @@ const (
 	MethodHostGetConfig       = "host.getConfig"
 	MethodHostGetPluginConfig = "host.getPluginConfig"
 	MethodHostGetService      = "host.getService"
+	// MethodHostCall is the no-cgo fallback bridge for plugin -> host calls.
+	// Payload: {"slot":N,"id":"...","method":"host.log","payload":{...}}.
+	// The host routes it to the onCall handler registered for slot and returns
+	// an RPCResponse JSON document.
+	MethodHostCall = "host.call"
 
 	// External adapter protocol (host -> plugin)
 	MethodAdapterValidate  = "adapter.validate"  // payload: config map; error response = invalid
@@ -52,4 +57,14 @@ type RPCResponse struct {
 	ID     string          `json:"id"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+}
+
+// HostCallRequest is the payload of the plugin -> host "host.call" method.
+// The slot identifies which loaded plugin handle is calling back; method and
+// payload are the actual host method (e.g. host.log / adapter.emit) to serve.
+type HostCallRequest struct {
+	Slot    uint64          `json:"slot"`
+	ID      string          `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }

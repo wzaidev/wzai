@@ -1,5 +1,11 @@
 package core
 
+import (
+	"encoding/json"
+
+	"gopkg.in/yaml.v3"
+)
+
 // Config is the framework-level configuration (mioku.json equivalent of
 // mioku's package.json#"mioku" block).
 type Config struct {
@@ -23,6 +29,45 @@ type ExternalPluginConfig struct {
 	Enabled  bool           `json:"enabled" yaml:"enabled"`
 	Priority int            `json:"priority" yaml:"priority"`
 	Config   map[string]any `json:"config" yaml:"config"`
+}
+
+// UnmarshalYAML defaults omitted "enabled" to true: only an explicit
+// enabled: false disables an external plugin.
+func (c *ExternalPluginConfig) UnmarshalYAML(value *yaml.Node) error {
+	var aux struct {
+		Enabled  *bool          `yaml:"enabled"`
+		Priority int            `yaml:"priority"`
+		Config   map[string]any `yaml:"config"`
+	}
+	if err := value.Decode(&aux); err != nil {
+		return err
+	}
+	c.Enabled = true
+	if aux.Enabled != nil {
+		c.Enabled = *aux.Enabled
+	}
+	c.Priority = aux.Priority
+	c.Config = aux.Config
+	return nil
+}
+
+// UnmarshalJSON defaults omitted "enabled" to true (same rule as YAML).
+func (c *ExternalPluginConfig) UnmarshalJSON(data []byte) error {
+	var aux struct {
+		Enabled  *bool          `json:"enabled"`
+		Priority int            `json:"priority"`
+		Config   map[string]any `json:"config"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	c.Enabled = true
+	if aux.Enabled != nil {
+		c.Enabled = *aux.Enabled
+	}
+	c.Priority = aux.Priority
+	c.Config = aux.Config
+	return nil
 }
 
 func (c *Config) Defaults() {
