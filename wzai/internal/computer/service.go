@@ -301,11 +301,28 @@ func (s *Service) ensureNoSymlinkEscape(full string) error {
 	return s.checkPathWithinWorkspace(s.workspace, full, 0)
 }
 
+// canonicalPathForContainment 把路径规范化为真实路径；Windows 上 t.TempDir() 可能返回
+// 8.3 短路径（RUNNER~1），而目录联接/符号链接解析后返回长路径（runneradmin），
+// 直接做 filepath.Rel 会把同一目录误判成越界。对尚不存在的尾部逐级向上解析父目录。
+func canonicalPathForContainment(p string) string {
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p
+	}
+	return filepath.Join(canonicalPathForContainment(parent), filepath.Base(p))
+}
+
 // checkPathWithinWorkspace 检查 path（位于 base 之内）的每一级组件是否是指向外部的链接。
 func (s *Service) checkPathWithinWorkspace(base, path string, depth int) error {
 	if depth > maxSymlinkDepth {
 		return errors.New("路径越界：符号链接嵌套层级过深")
 	}
+	base = canonicalPathForContainment(base)
+	path = canonicalPathForContainment(path)
 	relative, err := filepath.Rel(base, path)
 	if err != nil {
 		return errors.New("路径越界：只能访问沙盒工作目录内的文件")

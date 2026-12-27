@@ -238,6 +238,7 @@ func DefaultConfig() *Config {
 		DesktopPet: DefaultDesktopPetConfig(),
 		HTTP:       DefaultHTTPConfig(),
 		Files:      DefaultFilesConfig(),
+		Database:   DefaultDatabaseConfig(),
 	}
 }
 

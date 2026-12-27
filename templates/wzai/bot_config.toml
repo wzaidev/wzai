@@ -395,3 +395,14 @@ enabled = true
 storage_dir = 'data/files'
 max_upload_mb = 50
 retention_hours = 72
+
+# 数据库后端配置：type = 'sqlite'（默认）或 'postgres'。
+# PostgreSQL 需填写 dsn（也可用环境变量 WZAI_DB_TYPE / WZAI_DATABASE_URL 覆盖）。
+# sqlite_path 为相对实例目录的路径或绝对路径；连接池字段保持默认即可。
+[database]
+type = 'sqlite'
+dsn = ''
+sqlite_path = 'data/wzai.db'
+max_open_conns = 4
+max_idle_conns = 2
+conn_max_lifetime_seconds = 3600

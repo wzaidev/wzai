@@ -69,6 +69,7 @@ type Config struct {
 	DesktopPet          DesktopPetConfig          `toml:"desktop_pet"`
 	HTTP                HTTPConfig                `toml:"http"`
 	Files               FilesConfig               `toml:"files"`
+	Database            DatabaseConfig            `toml:"database"`
 }
 
 // SecurityConfig 是权限与安全相关的运维配置。
@@ -820,6 +821,9 @@ func validate(cfg *Config) error {
 				tool, level)
 		}
 	}
+	if err := validateDatabaseConfig(cfg.Database); err != nil {
+		return err
+	}
 	if err := cfg.Agent.Validate(); err != nil {
 		return err
 	}
@@ -853,6 +857,7 @@ func normalize(cfg *Config) {
 	cfg.Tools.ToolSearch.Defer = normalizeDeferToolNames(cfg.Tools.ToolSearch.Defer)
 	cfg.Tools.ToolSearch = normalizeToolSearchConfig(cfg.Tools.ToolSearch)
 	cfg.Agent = normalizeAgentConfigLoaded(cfg.Agent)
+	normalizeDatabaseConfig(&cfg.Database)
 }
 
 // normalizeDeferToolNames 保留“显式空名单”与“未配置”的差异：

@@ -25,6 +25,8 @@ func TestConfigTemplatesLoad(t *testing.T) {
 		assert.False(t, cfg.Agent.Enabled, "出厂模板的 ACP Agent 必须保持默认关闭")
 		assert.False(t, cfg.Computer.Enabled, "出厂模板的电脑沙箱必须保持默认关闭")
 		require.Nil(t, cfg.Tools.ToolSearch.Defer, "出厂模板不得把 defer 写成显式空数组")
+		assert.Equal(t, DatabaseTypeSQLite, cfg.Database.Type, "出厂模板默认使用 SQLite")
+		assert.Equal(t, "data/wzai.db", cfg.Database.SQLitePath)
 
 		// 模板里已经有完整的 [agent] 段；enabled/command 等字段由默认值提供，
 		// capabilities 结构保持与默认值相同，这里只校验关键约束。

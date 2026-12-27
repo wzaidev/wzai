@@ -210,6 +210,10 @@ func (s *System) Initialize(ctx context.Context) error {
 	s.log.Infof("wzai %s 启动中 (实例目录: %s)", Version, paths.InstanceRoot())
 
 	// 3. 数据库（对应 initialize_database）。
+	// 配置已在前面加载完毕，这里按 [database] 段选择 SQLite / PostgreSQL。
+	if err := db.Configure(db.OptionsFromConfig(cfg.Database)); err != nil {
+		return fmt.Errorf("初始化数据库配置失败: %w", err)
+	}
 	gdb, err := db.Open()
 	if err != nil {
 		return fmt.Errorf("初始化数据库失败: %w", err)

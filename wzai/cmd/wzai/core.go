@@ -220,6 +220,16 @@ func cmdCoreDB(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	cfgManager := config.NewManager()
+	cfg, err := cfgManager.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := db.Configure(db.OptionsFromConfig(cfg.Database)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	gdb, err := db.Open()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
