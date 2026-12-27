@@ -347,7 +347,7 @@ func (m *PluginRuntimeManager) LoadAll(ctx context.Context) error {
 
 	// 把本管理器设为**进程级的插件工具来源** ✓。
 	//
-	// 这样宿主（maisaka）不必持有插件运行时的引用，就能拿到插件工具 ——
+	// 这样宿主（wzai）不必持有插件运行时的引用，就能拿到插件工具 ——
 	// 插件工具因此可以进入 deferred 目录（tool_search → tool_call）✓。
 	// 解析器而不是快照：插件随时可能装载/卸载，来源要保持"活的" ✓。
 	SetActiveToolProviderResolver(func() *ToolProviderSource { return m.ToolProvider() })

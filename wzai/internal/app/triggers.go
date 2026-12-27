@@ -7,7 +7,7 @@ package app
 // 系统消息投递进对应会话，让模型看到"该执行了"并自主行动。
 //
 // 对应 Python：没有现成实现（heartFC 只有被动消息触发）；这是新能力。
-// 工具面（maisaka）由 internal/app/trigger_tools.go 注册进 RuntimeContext。
+// 工具面（wzai）由 internal/app/trigger_tools.go 注册进 RuntimeContext。
 
 import (
 	"context"
@@ -24,8 +24,8 @@ import (
 	datamodel "github.com/wzai/wzai/internal/common/datamodel"
 	"github.com/wzai/wzai/internal/common/logger"
 	"github.com/wzai/wzai/internal/db"
-	"github.com/wzai/wzai/internal/maisaka"
 	"github.com/wzai/wzai/internal/platformio"
+	"github.com/wzai/wzai/internal/wzai"
 )
 
 // TriggerKind 是触发器类型。
@@ -146,8 +146,8 @@ func (s *TriggerService) Remove(ctx context.Context, id uint) (bool, error) {
 	return res.RowsAffected > 0, nil
 }
 
-// List 列出启用的触发器（实现 maisaka.TriggerAccess）。
-func (s *TriggerService) List(ctx context.Context, sessionID string) ([]maisaka.TriggerEntry, error) {
+// List 列出启用的触发器（实现 wzai.TriggerAccess）。
+func (s *TriggerService) List(ctx context.Context, sessionID string) ([]wzai.TriggerEntry, error) {
 	q := s.gdb.WithContext(ctx).Where("enabled = ?", true)
 	if sessionID != "" {
 		q = q.Where("session_id = ?", sessionID)
@@ -156,13 +156,13 @@ func (s *TriggerService) List(ctx context.Context, sessionID string) ([]maisaka.
 	if err := q.Order("created_at DESC").Limit(50).Find(&out).Error; err != nil {
 		return nil, err
 	}
-	entries := make([]maisaka.TriggerEntry, 0, len(out))
+	entries := make([]wzai.TriggerEntry, 0, len(out))
 	for _, t := range out {
 		next := ""
 		if t.NextRunAt != nil {
 			next = t.NextRunAt.Format("01-02 15:04")
 		}
-		entries = append(entries, maisaka.TriggerEntry{
+		entries = append(entries, wzai.TriggerEntry{
 			ID: t.ID, Kind: t.Kind, Name: t.Name,
 			Instruction: t.Instruction, NextRunAt: next,
 		})

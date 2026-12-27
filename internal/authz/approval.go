@@ -1286,7 +1286,7 @@ type Decision struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
-// CommandApprover 是命令审批门的对外接口（computer / maisaka 注入用）。
+// CommandApprover 是命令审批门的对外接口（computer / wzai 注入用）。
 type CommandApprover interface {
 	ApproveCommand(ctx context.Context, session, tool, command, workdir string) Decision
 }

@@ -19,9 +19,9 @@ import (
 
 	"github.com/wzai/wzai/internal/config"
 	"github.com/wzai/wzai/internal/llm"
-	"github.com/wzai/wzai/internal/maisaka"
-	"github.com/wzai/wzai/internal/maisaka/subagent"
 	"github.com/wzai/wzai/internal/skills"
+	"github.com/wzai/wzai/internal/wzai"
+	"github.com/wzai/wzai/internal/wzai/subagent"
 )
 
 // reviewMaxRounds 是复盘子代理的最大轮数。
@@ -29,7 +29,7 @@ import (
 // 比普通子代理多给几轮：审查者要查证、要读代码、要跑测试。
 const reviewMaxRounds = 8
 
-// reviewRunner 实现 maisaka.ReviewRunner。
+// reviewRunner 实现 wzai.ReviewRunner。
 type reviewRunner struct {
 	mgr      *llm.Manager
 	llmTools []llm.ToolOption
@@ -122,9 +122,9 @@ func (r *reviewRunner) slot() string {
 	return "planner"
 }
 
-var _ maisaka.ReviewRunner = (*reviewRunner)(nil)
+var _ wzai.ReviewRunner = (*reviewRunner)(nil)
 
-// selfReviewRunner 实现 maisaka.SelfReviewRunner：回合后自动沉淀经验。
+// selfReviewRunner 实现 wzai.SelfReviewRunner：回合后自动沉淀经验。
 //
 // 对应 Hermes agent/background_review.py：每轮结束后 fork 一个独立 agent
 // 重放这轮对话，问它有没有值得沉淀的记忆/技能，并直接写进存储。
@@ -157,8 +157,8 @@ func (r *selfReviewRunner) RunSelfReview(ctx context.Context, transcript string)
 		return "", fmt.Errorf("没有可复盘的对话")
 	}
 
-	allowed := make(map[string]struct{}, len(maisaka.SelfReviewTools()))
-	for _, name := range maisaka.SelfReviewTools() {
+	allowed := make(map[string]struct{}, len(wzai.SelfReviewTools()))
+	for _, name := range wzai.SelfReviewTools() {
 		allowed[name] = struct{}{}
 	}
 	available := make([]llm.ToolOption, 0, len(allowed))
@@ -169,7 +169,7 @@ func (r *selfReviewRunner) RunSelfReview(ctx context.Context, transcript string)
 	}
 	executor := subagentToolExecutor(available, r.env)
 
-	task := maisaka.SelfReviewBrief + "\n\n--- 本轮对话 ---\n" + transcript
+	task := wzai.SelfReviewBrief + "\n\n--- 本轮对话 ---\n" + transcript
 	caller := func(callCtx context.Context, history []string, toolsAvailable bool) (subagent.RoundResult, error) {
 		messages := make([]llm.ContentMessage, 0, len(history)+1)
 		messages = append(messages, llm.SystemText(
@@ -223,16 +223,16 @@ func (r *selfReviewRunner) slot() string {
 // 比普通子代理少：复盘只需读对话 + 写 1~2 处沉淀，不必反复查证。
 const selfReviewMaxRounds = 4
 
-var _ maisaka.SelfReviewRunner = (*selfReviewRunner)(nil)
+var _ wzai.SelfReviewRunner = (*selfReviewRunner)(nil)
 
-// skillConsolidatorAdapter 把 skills.Service 适配为 maisaka.SkillConsolidator。
+// skillConsolidatorAdapter 把 skills.Service 适配为 wzai.SkillConsolidator。
 //
-// 放在 app 层是为了让 maisaka 不依赖 skills 包（maisaka 是内核，skills 是能力）。
+// 放在 app 层是为了让 wzai 不依赖 skills 包（wzai 是内核，skills 是能力）。
 type skillConsolidatorAdapter struct {
 	svc *skills.Service
 }
 
-// ConsolidateSkills 实现 maisaka.SkillConsolidator。
+// ConsolidateSkills 实现 wzai.SkillConsolidator。
 func (a skillConsolidatorAdapter) ConsolidateSkills(dryRun bool, maxMerges int) (string, error) {
 	if a.svc == nil {
 		return "", fmt.Errorf("技能服务未启用")
@@ -247,4 +247,4 @@ func (a skillConsolidatorAdapter) ConsolidateSkills(dryRun bool, maxMerges int) 
 	return report.Summary(), nil
 }
 
-var _ maisaka.SkillConsolidator = skillConsolidatorAdapter{}
+var _ wzai.SkillConsolidator = skillConsolidatorAdapter{}

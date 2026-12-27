@@ -2,7 +2,7 @@ package app
 
 // 本文件是**回合级打断**在 app 层的桥接。
 //
-// 链路：宿主（wzai 插件）→ pkg/agent 门面 → app.System → maisaka 全局会话级
+// 链路：宿主（wzai 插件）→ pkg/agent 门面 → app.System → wzai 全局会话级
 // 中断位表 ⇒ 推理引擎在安全点查询并收尾当前回合 ✓。
 //
 // ⚠️ 与 `/clear` 的根本区别（模型和用户都会混 ✗）：
@@ -12,7 +12,7 @@ package app
 import (
 	"time"
 
-	"github.com/wzai/wzai/internal/maisaka"
+	"github.com/wzai/wzai/internal/wzai"
 )
 
 // InterruptTurn 置位某会话的**回合级中断位**。
@@ -23,7 +23,7 @@ func (s *System) InterruptTurn(sessionID, reason string) {
 	if s == nil {
 		return
 	}
-	maisaka.InterruptTurn(sessionID, reason)
+	wzai.InterruptTurn(sessionID, reason)
 }
 
 // IsInterrupted 返回某会话当前是否处于「已打断」状态。
@@ -31,7 +31,7 @@ func (s *System) IsInterrupted(sessionID string) bool {
 	if s == nil {
 		return false
 	}
-	return maisaka.IsInterrupted(sessionID)
+	return wzai.IsInterrupted(sessionID)
 }
 
 // TurnActive 报告某会话当前是否有进行中（或已排队待处理）的回合。
@@ -52,7 +52,7 @@ func (s *System) TurnActive(sessionID string) bool {
 	if !ok {
 		return false
 	}
-	rt, ok := value.(*maisaka.Runtime)
+	rt, ok := value.(*wzai.Runtime)
 	if !ok || rt == nil {
 		return false
 	}
@@ -64,7 +64,7 @@ func (s *System) InterruptReason(sessionID string) string {
 	if s == nil {
 		return ""
 	}
-	return maisaka.InterruptReason(sessionID)
+	return wzai.InterruptReason(sessionID)
 }
 
 // InterruptAt 返回某会话的中断发生时间（未打断时返回零值）。
@@ -72,7 +72,7 @@ func (s *System) InterruptAt(sessionID string) time.Time {
 	if s == nil {
 		return time.Time{}
 	}
-	return maisaka.InterruptAt(sessionID)
+	return wzai.InterruptAt(sessionID)
 }
 
 // ClearInterrupt 清除某会话的中断位（**不影响聊天历史** ✓）。
@@ -80,7 +80,7 @@ func (s *System) ClearInterrupt(sessionID string) {
 	if s == nil {
 		return
 	}
-	maisaka.ClearInterrupt(sessionID)
+	wzai.ClearInterrupt(sessionID)
 }
 
 // SessionHistoryLength 返回某会话当前的上下文历史条数。
@@ -101,7 +101,7 @@ func (s *System) SessionHistoryLength(sessionID string) int {
 	if !ok {
 		return 0
 	}
-	rt, ok := value.(*maisaka.Runtime)
+	rt, ok := value.(*wzai.Runtime)
 	if !ok || rt == nil {
 		return 0
 	}

@@ -541,7 +541,7 @@ type CapabilitiesConfig struct {
 	// SubAgentStallTimeoutSeconds 是**子代理停滞检测阈值**（秒）。
 	//
 	// 0（默认）= 用内置 Hermes 口径（闲置 450s / 在途调用 1200s）✓ ——
-	// 阈值常量只有一份（internal/maisaka/subagent）✓，这里**不写死数值** ✓。
+	// 阈值常量只有一份（internal/wzai/subagent）✓，这里**不写死数值** ✓。
 	//
 	// >0 时**同时**作用于两档（闲置与在途调用）⇒ 便于本地调小阈值做演练 ✓。
 	SubAgentStallTimeoutSeconds float64 `toml:"sub_agent_stall_timeout_seconds"`

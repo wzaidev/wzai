@@ -339,7 +339,7 @@ func readRepeatedBlockedError(path string, hits int) error {
 // 压缩之后模型可能已经**丢掉了先前读到的内容** ✓ ⇒ 这时必须重新给全文 ✓，
 // 否则模型会去引用它已经看不到的内容 ✗ ✗。
 //
-// ⚠️ 本包**不知道**上下文压缩事件 ✗（压缩在 maisaka 层 ✓）⇒ 需要上层接线 ✓。
+// ⚠️ 本包**不知道**上下文压缩事件 ✗（压缩在 wzai 层 ✓）⇒ 需要上层接线 ✓。
 func (s *Service) ResetReadTracking() {
 	s.reads.reset()
 }

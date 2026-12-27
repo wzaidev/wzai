@@ -6,7 +6,7 @@
 //   - 通过 PlatformSender 接口投递到具体平台，不直接依赖 platformio/chat 包
 //
 // 设计原则：
-//   - 不导入 internal/chat、internal/maisaka、internal/platformio、internal/webui、
+//   - 不导入 internal/chat、internal/wzai、internal/platformio、internal/webui、
 //     internal/plugin、internal/memory
 //   - 通过 PlatformSender 接口解耦具体发送实现
 package sendservice

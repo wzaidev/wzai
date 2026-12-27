@@ -197,7 +197,7 @@ type AuditEntry struct {
 	Reason  string    `json:"reason"`
 }
 
-// 内置工具级别表：与 maisaka 内置工具一一对应。
+// 内置工具级别表：与 wzai 内置工具一一对应。
 var defaultToolLevels = map[string]ToolLevel{
 	// 开放（查询类）
 	"query_memory":    LevelOpen,

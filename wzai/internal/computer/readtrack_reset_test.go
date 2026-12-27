@@ -8,7 +8,7 @@ package computer
 //
 // ⇒ 所以压缩后必须能重置一次 ✓（Hermes 的 `reset_file_dedup` ✓）。
 // 这个测试钉住**重置这个动作本身的效果** ✓ ——
-// 至于「压缩时有没有调它」⇒ 由 `internal/maisaka` 侧的接线钉住 ✓。
+// 至于「压缩时有没有调它」⇒ 由 `internal/wzai` 侧的接线钉住 ✓。
 
 import (
 	"context"

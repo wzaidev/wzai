@@ -1,7 +1,7 @@
 // Package heartflow 移植 Python 版 src/chat/heart_flow/*。
 //
-// HeartflowManager 维护 session 级别的 Maisaka 心流实例（LRU 缓存），
-// 委托给 Runtime 接口完成实际推理；本包不依赖 maisaka 实现。
+// HeartflowManager 维护 session 级别的 wzai 心流实例（LRU 缓存），
+// 委托给 Runtime 接口完成实际推理；本包不依赖 wzai 实现。
 package heartflow
 
 import (
@@ -13,7 +13,7 @@ import (
 	"github.com/wzai/wzai/internal/common/logger"
 )
 
-// Runtime 是单个会话的 Maisaka 运行时抽象。
+// Runtime 是单个会话的 wzai 运行时抽象。
 //
 // 对应 Python：MaisakaHeartFlowChatting。
 type Runtime interface {
@@ -54,7 +54,7 @@ const (
 	MaxActiveChats         = 100
 )
 
-// HeartflowManager 管理 session 级别的 Maisaka 心流实例。
+// HeartflowManager 管理 session 级别的 wzai 心流实例。
 //
 // 对应 Python：src/chat/heart_flow/heartflow_manager.py 的 HeartflowManager。
 type HeartflowManager struct {

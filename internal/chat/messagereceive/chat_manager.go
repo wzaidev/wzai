@@ -737,5 +737,5 @@ func listSessions(source map[string]*BotChatSession) []*BotChatSession {
 	return out
 }
 
-// AdjustTalkFrequency / 其他业务钩子通过接口注入，避免本包依赖 maisaka。
+// AdjustTalkFrequency / 其他业务钩子通过接口注入，避免本包依赖 wzai。
 // 这里仅保留会话查询能力。

@@ -19,7 +19,6 @@ import (
 	"github.com/maibot/maibot/internal/emoji"
 	"github.com/maibot/maibot/internal/files"
 	"github.com/maibot/maibot/internal/llm"
-	"github.com/maibot/maibot/internal/maisaka"
 	"github.com/maibot/maibot/internal/memory"
 	"github.com/maibot/maibot/internal/person"
 	"github.com/maibot/maibot/internal/platformio"
@@ -27,6 +26,7 @@ import (
 	"github.com/maibot/maibot/internal/services/memoryflow"
 	"github.com/maibot/maibot/internal/services/messageservice"
 	sendservice "github.com/maibot/maibot/internal/services/send"
+	"github.com/maibot/maibot/internal/wzai"
 )
 
 // ---- 事件与策略桥接 ----
@@ -75,7 +75,7 @@ func (p *platformIOSender) Send(ctx context.Context, sessionID string, component
 	})
 }
 
-// contractsSender 把 maisaka 的 contracts.Sender 接到发送服务。
+// contractsSender 把 wzai 的 contracts.Sender 接到发送服务。
 type contractsSender struct {
 	svc *sendservice.Service
 }
@@ -182,19 +182,19 @@ func (w webuiChatSender) SendText(ctx context.Context, sessionID, text string) (
 
 // ---- 心流运行时适配 ----
 
-// maisakaRuntimeAdapter 把 maisaka.Runtime 适配为 heartflow.Runtime。
-type maisakaRuntimeAdapter struct {
-	rt *maisaka.Runtime
+// wzaiRuntimeAdapter 把 wzai.Runtime 适配为 heartflow.Runtime。
+type wzaiRuntimeAdapter struct {
+	rt *wzai.Runtime
 }
 
 // Start 启动运行时。
-func (a *maisakaRuntimeAdapter) Start(ctx context.Context) error { return a.rt.Start(ctx) }
+func (a *wzaiRuntimeAdapter) Start(ctx context.Context) error { return a.rt.Start(ctx) }
 
 // Stop 停止运行时。
-func (a *maisakaRuntimeAdapter) Stop(ctx context.Context) error { return a.rt.Stop() }
+func (a *wzaiRuntimeAdapter) Stop(ctx context.Context) error { return a.rt.Stop() }
 
 // RegisterMessage 把入站消息投递进运行时。
-func (a *maisakaRuntimeAdapter) RegisterMessage(ctx context.Context, message any) error {
+func (a *wzaiRuntimeAdapter) RegisterMessage(ctx context.Context, message any) error {
 	msg, ok := message.(*datamodel.SessionMessage)
 	if !ok {
 		return fmt.Errorf("心流收到不支持的消息类型 %T", message)
@@ -203,13 +203,13 @@ func (a *maisakaRuntimeAdapter) RegisterMessage(ctx context.Context, message any
 	return nil
 }
 
-// AdjustTalkFrequency Maisaka 内部由触发门控制，这里仅记录。
-func (a *maisakaRuntimeAdapter) AdjustTalkFrequency(frequency float64) {}
+// AdjustTalkFrequency wzai 内部由触发门控制，这里仅记录。
+func (a *wzaiRuntimeAdapter) AdjustTalkFrequency(frequency float64) {}
 
 // ClearContext 清空上下文。
-func (a *maisakaRuntimeAdapter) ClearContext(ctx context.Context) error { return nil }
+func (a *wzaiRuntimeAdapter) ClearContext(ctx context.Context) error { return nil }
 
-var _ heartflow.Runtime = (*maisakaRuntimeAdapter)(nil)
+var _ heartflow.Runtime = (*wzaiRuntimeAdapter)(nil)
 
 // ---- 记忆链路 ----
 

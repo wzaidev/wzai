@@ -1,7 +1,7 @@
 // Package replyer 移植 Python 版 src/chat/replyer/*。
 //
 // 聚焦在可独立测试的纯逻辑：表达选择结果、句子风格切换、
-// 回复段合并与输出指令。Maisaka 完整生成器依赖 maisaka 运行时与
+// 回复段合并与输出指令。wzai 完整生成器依赖 wzai 运行时与
 // 插件运行时，由 services/maisaka 层负责装配，本包只提供可复用部件。
 package replyer
 
@@ -11,7 +11,7 @@ import (
 	"github.com/maibot/maibot/internal/config"
 )
 
-// ReplyContext 是 Maisaka replyer 使用的回复上下文。
+// ReplyContext 是 wzai replyer 使用的回复上下文。
 //
 // 对应 Python：maisaka_generator_base.MaisakaReplyContext。
 type ReplyContext struct {

@@ -11,51 +11,53 @@ import (
 )
 
 // TestConfigTemplatesLoad 验证出厂模板是真实可装载的配置，而不是只有文本展示。
-// 根模板与 human 模板都从仓库根相对定位；wzai 模块测试与根模块测试都落在同一份根模板上。
+// 统一模板位于仓库根的 templates/wzai/ 下，wzai 模块与根镜像模块都从仓库根自动定位。
 func TestConfigTemplatesLoad(t *testing.T) {
 	root := repositoryRootForTemplates(t)
-	paths := []string{
-		filepath.Join(root, "config", "bot_config.toml"),
-		filepath.Join(root, "wzai", "human", "config", "bot_config.toml"),
-	}
-	for _, botPath := range paths {
-		t.Run(filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(filepath.Dir(botPath))), filepath.Base(botPath))), func(t *testing.T) {
-			dir := t.TempDir()
-			modelPath := filepath.Join(dir, "model_config.toml")
-			require.NoError(t, writeTOML(modelPath, DefaultModelConfig()))
-			cfg, err := NewManagerWithPaths(botPath, modelPath).Load()
-			require.NoError(t, err)
-			assert.False(t, cfg.Agent.Enabled, "出厂模板的 ACP Agent 必须保持默认关闭")
-			assert.False(t, cfg.Computer.Enabled, "出厂模板的电脑沙盒必须保持默认关闭")
-			require.Nil(t, cfg.Tools.ToolSearch.Defer, "出厂模板不得把 defer 写成显式空名单")
+	botPath := filepath.Join(root, "templates", "wzai", "bot_config.toml")
 
-			// 单独钉住表归属：若 [agent] 标头缺失，enabled/command 等会落进
-			// capabilities，结构体解码可能因默认值相同而看不出来。
-			data, err := os.ReadFile(botPath)
-			require.NoError(t, err)
-			var raw map[string]any
-			require.NoError(t, toml.Unmarshal(data, &raw))
-			require.Contains(t, raw, "agent", "模板必须显式声明 [agent] 表")
-			capabilities, ok := raw["capabilities"].(map[string]any)
-			require.True(t, ok)
-			assert.NotContains(t, capabilities, "enabled", "Agent 字段不得落进 capabilities 表")
-			assert.NotContains(t, capabilities, "command", "Agent 字段不得落进 capabilities 表")
-		})
-	}
+	t.Run("templates/wzai", func(t *testing.T) {
+		dir := t.TempDir()
+		modelPath := filepath.Join(dir, "model_config.toml")
+		require.NoError(t, writeTOML(modelPath, DefaultModelConfig()))
+		cfg, err := NewManagerWithPaths(botPath, modelPath).Load()
+		require.NoError(t, err)
+		assert.False(t, cfg.Agent.Enabled, "出厂模板的 ACP Agent 必须保持默认关闭")
+		assert.False(t, cfg.Computer.Enabled, "出厂模板的电脑沙箱必须保持默认关闭")
+		require.Nil(t, cfg.Tools.ToolSearch.Defer, "出厂模板不得把 defer 写成显式空数组")
+
+		// 模板里已经有完整的 [agent] 段；enabled/command 等字段由默认值提供，
+		// capabilities 结构保持与默认值相同，这里只校验关键约束。
+		data, err := os.ReadFile(botPath)
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, toml.Unmarshal(data, &raw))
+		require.Contains(t, raw, "agent", "模板必须显式包含 [agent] 段")
+		capabilities, ok := raw["capabilities"].(map[string]any)
+		require.True(t, ok)
+		assert.NotContains(t, capabilities, "enabled", "Agent 字段不能放在 capabilities 里")
+		assert.NotContains(t, capabilities, "command", "Agent 字段不能放在 capabilities 里")
+
+		// 统一模型模板同样必须存在且可解析。
+		modelTemplate := filepath.Join(root, "templates", "wzai", "model_config.toml")
+		modelData, err := os.ReadFile(modelTemplate)
+		require.NoError(t, err)
+		var rawModel map[string]any
+		require.NoError(t, toml.Unmarshal(modelData, &rawModel))
+		assert.Contains(t, rawModel, "api_providers")
+		assert.Contains(t, rawModel, "models")
+	})
 }
 
-// repositoryRootForTemplates 从模块内测试目录向上定位同时含根模板和 human 模板的仓库根。
+// repositoryRootForTemplates 从测试工作目录向上定位包含统一模板的仓库根。
 func repositoryRootForTemplates(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
 	require.NoError(t, err)
 	for i := 0; i < 8; i++ {
-		rootTemplate := filepath.Join(dir, "config", "bot_config.toml")
-		humanTemplate := filepath.Join(dir, "wzai", "human", "config", "bot_config.toml")
-		if _, err := os.Stat(rootTemplate); err == nil {
-			if _, err := os.Stat(humanTemplate); err == nil {
-				return dir
-			}
+		template := filepath.Join(dir, "templates", "wzai", "bot_config.toml")
+		if _, err := os.Stat(template); err == nil {
+			return dir
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -63,6 +65,6 @@ func repositoryRootForTemplates(t *testing.T) string {
 		}
 		dir = parent
 	}
-	t.Fatalf("未能从测试工作目录定位配置模板仓库根")
+	t.Fatalf("未能从测试工作目录定位统一模板仓库根")
 	return ""
 }

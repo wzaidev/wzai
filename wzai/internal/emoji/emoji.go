@@ -3,7 +3,7 @@
 // 对应 Python 版 src/emoji_system/*：
 //   - emoji_manager.py   表情包管理器
 //   - emoji_cache_cleanup.py  缓存清理
-//   - maisaka_tool.py    Maisaka 表情工具
+//   - maisaka_tool.py    wzai 表情工具
 package emoji
 
 import (

@@ -3,7 +3,7 @@ package replyer
 // 回复投递的安全闸门。
 //
 // 本包原本只有「回复生成」侧的纯函数（提示词拼装、表达选择、风格切换），
-// 真正的发送在 maisaka 推理引擎里完成，因此**没有任何一处**保证下面两条
+// 真正的发送在 wzai 推理引擎里完成，因此**没有任何一处**保证下面两条
 // 硬规则，而它们一旦失守都是用户可见的事故：
 //
 //  1. 同一条来源消息最多回一次。重复投递（适配器重发、断线补发、
@@ -311,7 +311,7 @@ func (d *ReplyDispatcher) forgetSessionLocked(sessionID string) {
 // （宁可多回一次，也不要把不同消息误判成重复而漏回）。
 //
 // ⚠️⚠️ **这里的「退回 replyTo」是刻意的第二层兜底** ✓ ——
-// 适配层（`internal/maisaka/reply_dispatch.go` 的 `replyIntent.dedupKey()` ✓）
+// 适配层（`internal/wzai/reply_dispatch.go` 的 `replyIntent.dedupKey()` ✓）
 // 已经做了一次同样的回退 ✓ ⇒ **两层在做同一件事** ✓。
 //
 // ⇒ **为什么保留两层** ✓：**纵深防御** ✓ —— 任何一层单独坏掉，另一层还兜着 ✓ ✓。
@@ -321,7 +321,7 @@ func (d *ReplyDispatcher) forgetSessionLocked(sessionID string) {
 //
 // ⇒ **怎么测才不会骗自己** ✓：**只测「发送行为」分不清是哪一层生效** ✓ ——
 //
-//	⇒ 必须**直接断言适配层的 `dedupKey()` 契约** ✓（见 `internal/maisaka/reply_dedup_source_test.go` ✓）
+//	⇒ 必须**直接断言适配层的 `dedupKey()` 契约** ✓（见 `internal/wzai/reply_dedup_source_test.go` ✓）
 //	⇒ 否则**两层一起坏也可能照样绿** ✗✗ ✓。
 func dispatchKey(sessionID, targetMessageID, replyTo string) string {
 	target := strings.TrimSpace(targetMessageID)

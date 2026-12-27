@@ -5,7 +5,7 @@
 //   - 使用配置的任务名（默认 planner）选择模型；
 //   - 把模型返回内容转换为 MCP CreateMessageResult。
 //
-// Go 版不复制 Python 的完整 ContextItem 组装逻辑（那是 maisaka 侧的工作），
+// Go 版不复制 Python 的完整 ContextItem 组装逻辑（那是 wzai 侧的工作），
 // 而是直接映射 role/text/tool_use/tool_result 内容块，行为等价于
 // Python 版 _build_user_messages / _build_assistant_items 的简化路径。
 package mcp

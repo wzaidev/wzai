@@ -167,7 +167,7 @@ var activeProvider atomic.Value // ToolProviderResolver
 
 // SetActiveToolProviderResolver 设置进程级的插件工具来源（传 nil 表示清除）。
 //
-// 由 PluginRuntimeManager 在装载插件时设置 ✓ —— 这样宿主（maisaka）不需要
+// 由 PluginRuntimeManager 在装载插件时设置 ✓ —— 这样宿主（wzai）不需要
 // 持有插件运行时的引用就能拿到插件工具 ✓。
 func SetActiveToolProviderResolver(fn ToolProviderResolver) {
 	if fn == nil {

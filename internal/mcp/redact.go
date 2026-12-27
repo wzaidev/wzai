@@ -45,7 +45,7 @@ func redactContentItems(items []ToolContentItem) []ToolContentItem {
 
 // redactStructuredContent 对结构化结果做脱敏（键名与层级不动 ✓）。
 //
-// 结构化结果会被原样回灌给模型（见 internal/maisaka/mcp_bridge.go）⇒
+// 结构化结果会被原样回灌给模型（见 internal/wzai/mcp_bridge.go）⇒
 // 里面的凭据同样要打码 ✓ —— 但**类型与层级必须保持** ✓
 // （键名/数字/数组顺序一动，模型读到的就是垃圾 ✗）。
 func redactStructuredContent(in map[string]any) map[string]any {

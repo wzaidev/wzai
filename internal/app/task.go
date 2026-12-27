@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/maibot/maibot/internal/maisaka"
-	"github.com/maibot/maibot/internal/maisaka/tools"
+	"github.com/maibot/maibot/internal/wzai"
+	"github.com/maibot/maibot/internal/wzai/tools"
 )
 
 // runTask 同步执行一个子代理任务并返回结论。
@@ -119,7 +119,7 @@ func (w *wiring) reviewSession(ctx context.Context, sessionID, focus string) (st
 	if !ok {
 		return "", fmt.Errorf("会话 %s 尚未激活，无法复盘", sessionID)
 	}
-	rt, ok := v.(*maisaka.Runtime)
+	rt, ok := v.(*wzai.Runtime)
 	if !ok || rt == nil {
 		return "", fmt.Errorf("会话 %s 尚未激活，无法复盘", sessionID)
 	}

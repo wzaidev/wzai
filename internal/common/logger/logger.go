@@ -81,18 +81,18 @@ const (
 
 // moduleAliases 把内部模块名映射成人类可读的短名。
 var moduleAliases = map[string]string{
-	"main":            "主程序",
-	"config":          "配置",
-	"database":        "数据库",
-	"chat_manager":    "聊天管理",
-	"chat_message":    "消息",
-	"heartflow":       "心流",
-	"maisaka.runtime": "Maisaka",
-	"emoji":           "表情",
-	"memory":          "记忆",
-	"llm":             "模型",
-	"webui":           "WebUI",
-	"plugin":          "插件",
+	"main":         "主程序",
+	"config":       "配置",
+	"database":     "数据库",
+	"chat_manager": "聊天管理",
+	"chat_message": "消息",
+	"heartflow":    "心流",
+	"wzai.runtime": "wzai",
+	"emoji":        "表情",
+	"memory":       "记忆",
+	"llm":          "模型",
+	"webui":        "WebUI",
+	"plugin":       "插件",
 }
 
 // Entry 是一条结构化日志。

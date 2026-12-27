@@ -4,8 +4,8 @@
 // 例如"用户 X 喜欢深夜聊天"、"群 Y 里不要接某些话头"、待办计划等。
 // 对应并增强 Python 版没有独立成型的笔记能力：
 //   - 存储：wzai.db 的 notes 表（新增，见 internal/db/notes.go）；
-//   - 写入：maisaka 内置工具 note_add / note_update / note_delete；
-//   - 读取：maisaka 内置工具 note_search / note_list，以及
+//   - 写入：wzai 内置工具 note_add / note_update / note_delete；
+//   - 读取：wzai 内置工具 note_search / note_list，以及
 //     推理循环里的启发式注入（按当前话题检索相关笔记）。
 package notes
 

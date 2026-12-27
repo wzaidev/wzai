@@ -3,7 +3,7 @@ package app
 // 本文件钉住「**子代理的工具调用也必须过 authz**」这条安全不变量。
 //
 // 背景（来自 Hermes 委派域的 8 条 must NOT 审计 ✓）：
-// 主路径在 `internal/maisaka/tool_execution.go` 的 `runBuiltinTool` 里做权限判定 ✓，
+// 主路径在 `internal/wzai/tool_execution.go` 的 `runBuiltinTool` 里做权限判定 ✓，
 // 而子代理的执行器（`internal/app/memory_notes_subagent.go` 的 `subagentToolExecutor` ✓）
 // **只检查「工具在不在授权清单里」** ✗ ⇒ **完全没有权限判定** ✗。
 //
@@ -22,7 +22,7 @@ import (
 	"github.com/maibot/maibot/internal/authz"
 	"github.com/maibot/maibot/internal/contracts"
 	"github.com/maibot/maibot/internal/llm"
-	"github.com/maibot/maibot/internal/maisaka/subagent"
+	"github.com/maibot/maibot/internal/wzai/subagent"
 )
 
 // countingTool 是会记录「被调用了几次」的工具桩。

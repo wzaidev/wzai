@@ -12,7 +12,7 @@ package skills
 //     当一次 skill_update/skill_create 作用于技能 B、而 B 的内容里
 //     引用了技能 A 的名字时，说明 A 被 B 吸收了。
 //     这与 Hermes 的 _classify_removed_skills 同构。
-//  2. **模型裁决**（`internal/maisaka/self_review.go` 的复盘者）：
+//  2. **模型裁决**（`internal/wzai/self_review.go` 的复盘者）：
 //     判断“该合并到哪本”以及合并理由。
 //
 // 确定性审计的价值：它不需要模型就能发现“确实有重叠”，

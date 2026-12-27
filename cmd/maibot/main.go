@@ -1,13 +1,13 @@
-// Command maisaka 是 wzai agent 内核的命令行入口。
+// Command wzai 是 wzai agent 内核的命令行入口。
 //
 // 对应 Python：bot.py（入口）+ src/cli/tool.py（子命令）。
 //
-//	maisaka run                 启动主程序（Runner + Worker 合并为单进程）
-//	maisaka version             打印版本
-//	maisaka config init         生成默认配置文件
-//	maisaka config validate     校验配置文件
-//	maisaka db migrate          初始化/迁移数据库
-//	maisaka plugin list         列出已发现插件
+//	wzai run                 启动主程序（Runner + Worker 合并为单进程）
+//	wzai version             打印版本
+//	wzai config init         生成默认配置文件
+//	wzai config validate     校验配置文件
+//	wzai db migrate          初始化/迁移数据库
+//	wzai plugin list         列出已发现插件
 //
 // 帮助文本里显示的是**实际可执行文件名**，所以同一个二进制被装成别的名字时
 // 帮助依然与真实用法一致。
@@ -70,7 +70,7 @@ func run(args []string) int {
 func binaryName() string {
 	name := filepath.Base(os.Args[0])
 	if name == "" || name == "." || name == string(filepath.Separator) {
-		return "maisaka"
+		return "wzai"
 	}
 	return name
 }

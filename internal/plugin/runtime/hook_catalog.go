@@ -16,7 +16,7 @@ var (
 
 // builtinHookSpecRegistrars 返回当前内置 Hook 规格注册器列表。
 // Go 版按模块拆分注册函数；对应 Python 版 _get_builtin_hook_spec_registrars：
-// chat / desktop_pet / emoji / jargon / expression / send_service / maisaka。
+// chat / desktop_pet / emoji / jargon / expression / send_service / wzai。
 func builtinHookSpecRegistrars() []HookSpecRegistrar {
 	return []HookSpecRegistrar{
 		RegisterBuiltinChatHookSpecs,

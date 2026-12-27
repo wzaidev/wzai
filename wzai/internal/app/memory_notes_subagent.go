@@ -1,7 +1,7 @@
 package app
 
 // 本文件实现：
-//   1. subagent 真实执行器（派子代理干活）——把 maisaka 的
+//   1. subagent 真实执行器（派子代理干活）——把 wzai 的
 //      subagent.RunRounds 与 tools 执行器接到 LLM；
 //   2. 记忆 + 笔记的统一召回（注入推理循环）；
 //   3. 笔记服务适配器（tools.NotesAccess）。
@@ -22,15 +22,15 @@ import (
 	"github.com/wzai/wzai/internal/contracts"
 	"github.com/wzai/wzai/internal/db"
 	"github.com/wzai/wzai/internal/llm"
-	"github.com/wzai/wzai/internal/maisaka"
-	"github.com/wzai/wzai/internal/maisaka/subagent"
-	"github.com/wzai/wzai/internal/maisaka/tools"
 	"github.com/wzai/wzai/internal/memory"
 	memprovider "github.com/wzai/wzai/internal/memory/provider"
 	"github.com/wzai/wzai/internal/memory/sessionsearch"
 	"github.com/wzai/wzai/internal/notes"
 	"github.com/wzai/wzai/internal/paths"
 	"github.com/wzai/wzai/internal/visibility"
+	"github.com/wzai/wzai/internal/wzai"
+	"github.com/wzai/wzai/internal/wzai/subagent"
+	"github.com/wzai/wzai/internal/wzai/tools"
 )
 
 // subagentMaxRounds 是子代理单次任务的最大轮数。
@@ -78,7 +78,7 @@ type subagentEnv struct {
 	// policy 是权限判定器；nil = 跳过判定（仅在权限系统未启用时 ✓）。
 	//
 	// ⚠️ **子代理的工具调用必须过权限判定** ✓ ——
-	// 主路径在 `internal/maisaka/tool_execution.go` 的 `runBuiltinTool` 里判 ✓，
+	// 主路径在 `internal/wzai/tool_execution.go` 的 `runBuiltinTool` 里判 ✓，
 	// 而子代理这条路径**绕过了它** ✗ ⇒
 	// 普通用户的一句话 → 主代理派单 → 子代理调 **operator 级**工具 ⇒ **越权** ✗✗。
 	policy *authz.Policy
@@ -276,9 +276,9 @@ func subagentHandlerFor(name string) func(*tools.RuntimeContext, tools.Invocatio
 //   - 私聊内容在群里**仍然会被召回**（agent 心里要知道，不失忆），
 //     但标记为不可引用（Quotable=false）；
 //   - 注入块会明确告诉模型“知道但不要说”，避免它照实复述或矢口否认。
-func memoryRecallFunc(kernel *memory.Kernel, noteSvc *notes.Service) maisaka.MemoryRecallFunc {
-	return func(ctx context.Context, query string, limit int) ([]maisaka.MemoryRecallItem, error) {
-		out := make([]maisaka.MemoryRecallItem, 0, limit)
+func memoryRecallFunc(kernel *memory.Kernel, noteSvc *notes.Service) wzai.MemoryRecallFunc {
+	return func(ctx context.Context, query string, limit int) ([]wzai.MemoryRecallItem, error) {
+		out := make([]wzai.MemoryRecallItem, 0, limit)
 		audience, hasAudience := visibility.AudienceFrom(ctx)
 
 		// 1. 长期对话记忆。
@@ -296,7 +296,7 @@ func memoryRecallFunc(kernel *memory.Kernel, noteSvc *notes.Service) maisaka.Mem
 				if line == "" {
 					continue
 				}
-				out = append(out, maisaka.MemoryRecallItem{
+				out = append(out, wzai.MemoryRecallItem{
 					Content:  line,
 					Quotable: hit.Quotable,
 					Own:      isOwnOf(hit, audience.UserID),
@@ -313,7 +313,7 @@ func memoryRecallFunc(kernel *memory.Kernel, noteSvc *notes.Service) maisaka.Mem
 				noteHits = noteSvc.SearchAsMemory(ctx, query, limit/2+1)
 			}
 			for _, hit := range noteHits {
-				out = append(out, maisaka.MemoryRecallItem{
+				out = append(out, wzai.MemoryRecallItem{
 					Content:  hit.Content,
 					Quotable: hit.Quotable,
 					Own:      isOwnOf(hit, audience.UserID),
@@ -364,7 +364,7 @@ type notesAdapter struct {
 	// “我们私下聊过”（本人就在场，不算泄密）。
 	userID string
 	// guard 是守嘴检查器（私聊写入时登记敏感片段）。
-	guard *maisaka.DiscretionGuard
+	guard *wzai.DiscretionGuard
 }
 
 // Add 写入笔记。
@@ -502,7 +502,7 @@ var _ tools.MemorySearch = memoryToolAdapter{}
 // applyRuntimeDependencies 把记忆/笔记/子代理注入一个会话运行时。
 //
 // 由 wiring 的 factory 在创建每个 Runtime 后调用。
-func (w *wiring) applyRuntimeDependencies(rt *maisaka.Runtime) {
+func (w *wiring) applyRuntimeDependencies(rt *wzai.Runtime) {
 	// 记忆召回（长期记忆 + 笔记统一检索）——旧路径保留为回退。
 	rt.SetMemoryRecall(memoryRecallFunc(w.memoryKernel(), w.noteSvc))
 
@@ -594,7 +594,7 @@ func (w *wiring) applyRuntimeDependencies(rt *maisaka.Runtime) {
 	// 与 runtime.py:762-784）：
 	//   - **后台形态**：由 task_manager.start(on_finished=runtime.deliver_subagent_result)
 	//     统一回灌 —— Go 侧对应 runtime 的 SubAgentResultSink（见
-	//     internal/maisaka/runtime.go 的 BuildToolRuntimeContext）。
+	//     internal/wzai/runtime.go 的 BuildToolRuntimeContext）。
 	//     放在那里才能知道任务**最终状态**（被 stop 的任务不回灌）。
 	//   - **同步形态**：结论直接作为工具结果回给模型（走普通工具结果的
 	//     延迟队列），**不再另外回灌**。
@@ -630,7 +630,7 @@ func (w *wiring) applyRuntimeDependencies(rt *maisaka.Runtime) {
 //
 // ⚠️ **0（未配置）⇒ 传 0** ⇒ subagent 侧用 Hermes 默认
 // （闲置 450s / 在途调用 1200s）✓ —— 阈值常量**只有一份**
-// （在 internal/maisaka/subagent）✓，这里**不复制数值** ✓。
+// （在 internal/wzai/subagent）✓，这里**不复制数值** ✓。
 //
 // 配置不可用时返回零值（= Hermes 默认 ⇒ 最保守 ✓）。
 func (w *wiring) subAgentStallConfig() subagent.StallConfig {
@@ -669,7 +669,7 @@ func sessionSearchAccessor(gdb *gorm.DB) tools.SessionSearchAccess {
 	if gdb == nil {
 		return nil
 	}
-	return maisaka.NewSessionSearchAccess(sessionsearch.New(gdb))
+	return wzai.NewSessionSearchAccess(sessionsearch.New(gdb))
 }
 
 // memoryProviderFor 为某个会话取得（必要时创建并绑定）记忆提供方。

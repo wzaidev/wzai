@@ -30,8 +30,6 @@ import (
 	"github.com/maibot/maibot/internal/emoji"
 	"github.com/maibot/maibot/internal/files"
 	"github.com/maibot/maibot/internal/llm"
-	"github.com/maibot/maibot/internal/maisaka"
-	"github.com/maibot/maibot/internal/maisaka/tools"
 	"github.com/maibot/maibot/internal/mcp"
 	"github.com/maibot/maibot/internal/memory"
 	memprovider "github.com/maibot/maibot/internal/memory/provider"
@@ -49,6 +47,8 @@ import (
 	"github.com/maibot/maibot/internal/skills"
 	"github.com/maibot/maibot/internal/visibility"
 	"github.com/maibot/maibot/internal/websearch"
+	"github.com/maibot/maibot/internal/wzai"
+	"github.com/maibot/maibot/internal/wzai/tools"
 )
 
 // wiring 是组装后的运行时依赖集合。
@@ -70,7 +70,7 @@ type wiring struct {
 	//
 	// MCP 服务器是**第三方进程**，它们声明的工具可能写文件、发请求、删数据。
 	// 闸门按会话记录授权：只读工具直通，破坏性/缺注解的工具需要授权，
-	// 授权随会话结束失效（见 internal/maisaka/mcp_bridge.go）。
+	// 授权随会话结束失效（见 internal/wzai/mcp_bridge.go）。
 	mcpTrustGate *mcp.TrustGate
 	prompts      *prompt.Manager
 	imageMgr     *imagesystem.ImageManager
@@ -97,10 +97,10 @@ type wiring struct {
 	// skillCurator 记录工具序列并提示沉淀技能（技能自改进闭环，跨会话共享）。
 	skillCurator *skills.Curator
 	// discretionGuard 是发言前守嘴检查器（跨会话共享：私密片段登记表）。
-	discretionGuard *maisaka.DiscretionGuard
+	discretionGuard *wzai.DiscretionGuard
 	// secretRegistry 记录私密可见域写下的原文（守嘴第二道防线）。
 	secretRegistry *visibility.SecretRegistry
-	// liveRuntimes 记录 sessionID -> *maisaka.Runtime（权限主体更新用）。
+	// liveRuntimes 记录 sessionID -> *wzai.Runtime（权限主体更新用）。
 	liveRuntimes sync.Map
 	// subagentRunner 是宿主直接派活用的子代理执行器（无会话绑定的前台调用）。
 	subagentRunnerOnce sync.Once
@@ -141,7 +141,7 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 	w.skillCurator = skills.NewCurator(filepath.Join(paths.Data(), "skill_candidates.json"))
 	// 守嘴机制：私密片段登记表 + 发言前检查器（跨会话共享）。
 	w.secretRegistry = visibility.NewSecretRegistry()
-	w.discretionGuard = maisaka.NewDiscretionGuard(w.secretRegistry, func(reason string) {
+	w.discretionGuard = wzai.NewDiscretionGuard(w.secretRegistry, func(reason string) {
 		log.Warnf("守嘴守卫拦截: %s", reason)
 	})
 
@@ -260,13 +260,13 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 		log.Warnf("聊天管理器初始化失败: %v", err)
 	}
 
-	// 8. Maisaka 运行时工厂 + 心流管理器（对应 heartflow_manager）。
+	// 8. wzai 运行时工厂 + 心流管理器（对应 heartflow_manager）。
 	factory := func(sessionID string) (heartflow.Runtime, error) {
 		session, ok := w.bot.GetSessionBySessionID(sessionID)
 		if !ok {
 			return nil, fmt.Errorf("找不到会话 %s", sessionID)
 		}
-		opts := maisaka.RuntimeOptions{
+		opts := wzai.RuntimeOptions{
 			SessionID:      sessionID,
 			Platform:       session.Platform,
 			IsGroupChat:    session.IsGroupSession(),
@@ -288,7 +288,7 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 				ThresholdPct:       cfg.Tools.ToolSearch.ThresholdPct,
 			},
 		}
-		rt := maisaka.NewRuntime(opts)
+		rt := wzai.NewRuntime(opts)
 		// 注入 Agent 配置：planner_enabled + planner_sessions 命中时 Planner 请求走外接 ACP Planner。
 		rt.SetAgentConfig(cfg.Agent)
 		// 转发消息原始组件：先查 Runtime 历史，再按当前 session_id 回查消息库。
@@ -332,9 +332,9 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 		// 注入 MCP 工具桥接（第三方 MCP 服务器提供的工具）。
 		//
 		// 在会话创建时注入一次：工具清单是会话级快照，每轮重建会击穿
-		// prompt 缓存（见 internal/maisaka/mcp_bridge.go）。
+		// prompt 缓存（见 internal/wzai/mcp_bridge.go）。
 		if w.mcpSvc != nil {
-			bridge := maisaka.NewMCPBridge(
+			bridge := wzai.NewMCPBridge(
 				mcp.NewProvider(w.mcpSvc),
 				w.mcpTrustGate,
 				sessionID,
@@ -347,7 +347,7 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 			}
 			rt.SetMCPBridge(bridge)
 		}
-		return &maisakaRuntimeAdapter{rt: rt}, nil
+		return &wzaiRuntimeAdapter{rt: rt}, nil
 	}
 	w.heartflow = heartflow.NewHeartflowManager(factory, allowAllPolicy{})
 
@@ -425,7 +425,7 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 // updateRuntimePrincipal 刷新指定会话运行时的主体身份。
 func (w *wiring) updateRuntimePrincipal(sessionID, platform, userID string, isLocal bool) {
 	if v, ok := w.liveRuntimes.Load(sessionID); ok {
-		if rt, ok := v.(*maisaka.Runtime); ok && rt != nil {
+		if rt, ok := v.(*wzai.Runtime); ok && rt != nil {
 			rt.UpdatePrincipal(platform, userID, sessionID, isLocal)
 		}
 	}
@@ -486,7 +486,7 @@ func (w *wiring) agentToolMapRaw() map[string]contracts.Tool {
 	return out
 }
 
-// contractsTool 是工具最小接口（与 maisaka.contractsTool 等价）。
+// contractsTool 是工具最小接口（与 wzai.contractsTool 等价）。
 type contractsTool = contracts.Tool
 
 // simpleToolRegistry 是 contracts.ToolRegistry 的最小实现。
