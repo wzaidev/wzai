@@ -47,6 +47,10 @@ func startAndAttachWith(
 	return job, nil
 }
 
+// resumeProcess 在非 Windows 平台上是空操作（只有 Windows 的 CREATE_SUSPENDED
+// 流程需要恢复主线程）；bridge.go 的通用启动路径会引用该符号。
+func resumeProcess(cmd *exec.Cmd) error { return nil }
+
 // attachToJob 在非 Windows 平台上是**空操作** ✓ ——
 //
 // POSIX 上已经有等价机制：进程组（`Setpgid` ✓，见 `prepareProcessGroup` ✓）⇒
