@@ -44,12 +44,23 @@ func (p *plugin) registerCommands() func() {
 		Permission:  core.RoleMember,
 		Handler:     p.handleStop,
 	})
+	unregGroup := p.ctx.Command(&core.Command{
+		Name:        "group",
+		Aliases:     []string{"群", "群配置"},
+		Description: "群聊管理入口：群主/管理员申请群配置管理链接",
+		Usage:       "group manage|config",
+		Permission:  core.RoleMember,
+		Handler:     p.handleGroup,
+	})
 	return func() {
 		if unregHuman != nil {
 			unregHuman()
 		}
 		if unregStop != nil {
 			unregStop()
+		}
+		if unregGroup != nil {
+			unregGroup()
 		}
 	}
 }
@@ -140,6 +151,7 @@ func (p *plugin) replyHelp(c *core.CommandContext) {
 		"· human approvals          查看待审批命令",
 		"· human approve|deny <id> [--remember]",
 		"· human yolo on|off        本会话自动放行非硬线命令",
+		"· group manage             群主/管理员申请群配置管理链接（群聊）",
 		"· stop（.中断）            只停当前回合，**会话历史保留** ✓",
 		"· clear（/clear）           连**历史一起**清掉 ✗（两者别混）",
 	}

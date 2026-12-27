@@ -402,15 +402,51 @@ func (s *Service) apiAuthIMTokenRedeem(w http.ResponseWriter, r *http.Request) {
 			writeAccountErr(w, r, rerr)
 			return
 		}
+		payload := accounts.TokenPayload(tok)
+		scope := map[string]any{
+			"agent_id": tok.ScopeAgentID, "platform": tok.ScopePlatform, "group_id": tok.ScopeGroupID,
+		}
+		guidance := map[string]any{
+			"message":  "group admin verified; use PUT /api/agents/{id}/groups/{platform}/{group_id} to configure the group",
+			"agent_id": tok.ScopeAgentID, "platform": tok.ScopePlatform, "group_id": tok.ScopeGroupID,
+		}
+		for _, k := range []string{"im_user_id", "platform_role"} {
+			if v, ok := payload[k]; ok {
+				guidance[k] = v
+			}
+		}
+		if tok.ScopeAgentID != 0 && tok.ScopePlatform != "" && tok.ScopeGroupID != "" {
+			guidance["redirect"] = "/agents/" + strconv.FormatUint(uint64(tok.ScopeAgentID), 10) +
+				"/groups/" + tok.ScopePlatform + "/" + tok.ScopeGroupID
+		}
+		// Tokens minted by the IM command layer carry ScopeUserID. Redeem them
+		// into a web session as well so the landing page can log the group
+		// admin in and continue to the group management page.
+		if tok.ScopeUserID != 0 && s.users != nil {
+			if u, uerr := s.accounts.GetUserByID(tok.ScopeUserID); uerr == nil &&
+				!u.Disabled && u.Status == accounts.StatusActive {
+				if sess, serr := s.accounts.CreateSession(u.Username, s.users.RotationForUser(u.Username)); serr == nil {
+					view := sessionView(legacySession(sess), s.users.PermsForUser(u.Username), s.users.RotationForUser(u.Username))
+					view["purpose"] = accounts.PurposeGroupAdmin
+					view["scope"] = scope
+					view["payload"] = payload
+					view["guidance"] = guidance
+					view["agent_id"] = tok.ScopeAgentID
+					view["platform"] = tok.ScopePlatform
+					view["group_id"] = tok.ScopeGroupID
+					writeJSONReq(w, r, view)
+					return
+				}
+			}
+		}
 		writeJSONReq(w, r, map[string]any{
-			"purpose": accounts.PurposeGroupAdmin,
-			"scope": map[string]any{
-				"agent_id": tok.ScopeAgentID, "platform": tok.ScopePlatform, "group_id": tok.ScopeGroupID,
-			},
-			"payload": accounts.TokenPayload(tok),
-			"guidance": map[string]any{
-				"message": "group admin verified; use PUT /api/agents/{id}/groups/{platform}/{group_id} to configure the group",
-			},
+			"purpose":  accounts.PurposeGroupAdmin,
+			"scope":    scope,
+			"payload":  payload,
+			"guidance": guidance,
+			"agent_id": tok.ScopeAgentID,
+			"platform": tok.ScopePlatform,
+			"group_id": tok.ScopeGroupID,
 		})
 	case accounts.PurposeBotRegister:
 		writeErrorReq(w, r, 400, "bot_register tokens must be redeemed via POST /api/auth/register with code")

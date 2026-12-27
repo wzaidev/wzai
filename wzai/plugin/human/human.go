@@ -17,6 +17,7 @@
 //	.human triggers   列出触发器 / .human forget <id> 删除
 //	.human approvals  待审批命令 / .human approve|deny <id>
 //	.human yolo on|off 切换当前会话审批模式
+//	.group manage     群主/管理员申请群配置管理链接（群聊，需绑定 wzai 账号）
 //	.stop             只停当前回合（保留会话历史；.clear 会连历史一起清掉）
 //
 // 配置（wzai.yaml）：
@@ -80,6 +81,7 @@ var Plugin = wzai.DefinePlugin(wzai.Plugin{
 				{Cmd: "human approve", Desc: "批准命令（可 --remember）", Usage: "human approve <id>"},
 				{Cmd: "human deny", Desc: "拒绝命令", Usage: "human deny <id>"},
 				{Cmd: "human yolo", Desc: "切换本会话自动放行", Usage: "human yolo on|off"},
+				{Cmd: "group manage", Desc: "群主/管理员申请群配置管理链接", Usage: "group manage"},
 				{Cmd: "stop", Desc: "只停当前回合（保留会话历史，与 .clear 不同）", Usage: "stop"},
 			},
 		},

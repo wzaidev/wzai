@@ -792,7 +792,11 @@ func (m *userManager) BindSocial(userName, adapter, userID, nickname string) err
 		if err != nil {
 			return mapAccountErr(err)
 		}
-		_, berr := m.db.BindIMIdentity(u.ID, adapter, userID, nickname)
+		platform, imUserID := canonicalIdentity(adapter, userID)
+		if platform == "" || imUserID == "" {
+			return accounts.ErrInvalidInput
+		}
+		_, berr := m.db.BindIMIdentity(u.ID, platform, imUserID, nickname)
 		if berr != nil {
 			if errors.Is(berr, accounts.ErrIdentityBound) {
 				return ErrAlreadyBound
@@ -867,7 +871,7 @@ func (m *userManager) UnbindSocial(userName, adapter string) error {
 // FindBySocial locates the user with a given social identity.
 func (m *userManager) FindBySocial(adapter, userID string) (*User, bool) {
 	if m.db != nil {
-		u, _, err := m.db.ResolveIMIdentity(adapter, userID)
+		u, _, err := resolveDBIdentity(m.db, adapter, userID)
 		if err != nil {
 			return nil, false
 		}
@@ -997,17 +1001,29 @@ func (m *userManager) hasPassword(name string) bool {
 
 // AuthGrant is the shape returned when a bot command authenticates a social
 // identity into a dashboard session.
+//
+// In legacy file mode Token is a bearer session token. In database-backed
+// mode IssueLogin issues a short-lived single-use "im_login" token instead;
+// OneTime/Purpose/LoginURL describe how the frontend landing page should
+// redeem it.
 type AuthGrant struct {
 	Token       string    `json:"token"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 	Username    string    `json:"username"`
 	DisplayName string    `json:"displayName"`
 	Rotating    bool      `json:"rotating"`
+	UserID      uint      `json:"userId,omitempty"`
+	IsRoot      bool      `json:"isRoot,omitempty"`
+	Status      string    `json:"status,omitempty"`
+	Purpose     string    `json:"purpose,omitempty"`
+	OneTime     bool      `json:"oneTime,omitempty"`
+	LoginURL    string    `json:"loginUrl,omitempty"`
 }
 
 // AuthBots exposes the bot-facing auth surface for the plugin layer.
 type AuthBots struct {
 	mgr *userManager
+	svc *Service
 }
 
 // AuthBots returns the bot-facing surface of this service.
@@ -1015,7 +1031,7 @@ func (s *Service) AuthBots() *AuthBots {
 	if s.users == nil {
 		return nil
 	}
-	return &AuthBots{mgr: s.users}
+	return &AuthBots{mgr: s.users, svc: s}
 }
 
 // IssueRegister mints a one-shot registration code.
@@ -1034,7 +1050,14 @@ func (b *AuthBots) IssueRegister(adapter, userID, nickname string) *BotCode {
 
 // IssueLogin authenticates a social identity and returns a short-lived token.
 // Returns nil when the identity is not bound to any account.
+//
+// In database-backed mode this issues a single-use im_login token and fills
+// LoginURL with the configured WebUI landing URL. Legacy file mode keeps the
+// original bearer-session behavior.
 func (b *AuthBots) IssueLogin(adapter, userID string) *AuthGrant {
+	if b.mgr.db != nil {
+		return b.issueDBLogin(adapter, userID)
+	}
 	sess, u, ok := b.mgr.IssueBotToken(adapter, userID)
 	if !ok {
 		return nil
@@ -1057,7 +1080,20 @@ func (b *AuthBots) LookupByBinding(adapter, userID string) (*User, bool) {
 func (b *AuthBots) UnbindBySocial(adapter, userID string) error {
 	mgr := b.mgr
 	if mgr.db != nil {
-		return mapAccountErr(mgr.db.AdminUnbindIMIdentity(adapter, userID))
+		ident, _, err := findDBIdentity(mgr.db, adapter, userID)
+		if err != nil {
+			if errors.Is(err, accounts.ErrNotFound) {
+				return nil
+			}
+			return mapAccountErr(err)
+		}
+		if err := mgr.db.AdminUnbindIMIdentity(ident.Platform, ident.IMUserID); err != nil {
+			if errors.Is(err, accounts.ErrNotFound) {
+				return nil
+			}
+			return mapAccountErr(err)
+		}
+		return nil
 	}
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()

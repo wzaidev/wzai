@@ -209,6 +209,9 @@ type Service struct {
 	csrfKey []byte
 	// loginLimiter throttles credential stuffing attempts.
 	loginLimiter *rateLimiter
+	// webBaseURL is the externally reachable WebUI base URL used to build
+	// one-time IM login/management links (defaults to http://127.0.0.1:8080).
+	webBaseURL string
 }
 
 // ConfigAPI is implemented by the config service; webui uses it to list and
