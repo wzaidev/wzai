@@ -90,6 +90,15 @@ const coreRoutes: RouteRecordRaw[] = [
           title: $t('page.auth.register'),
         },
       },
+      {
+        // IM one-time token landing page: /#/auth/im?token=... (or /auth/im?token=...)
+        name: 'IMGate',
+        path: 'im',
+        component: () => import('#/views/_core/authentication/im-landing.vue'),
+        meta: {
+          title: 'IM 一键登录',
+        },
+      },
     ],
   },
 ];

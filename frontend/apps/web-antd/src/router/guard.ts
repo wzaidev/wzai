@@ -50,6 +50,29 @@ function setupAccessGuard(router: Router) {
     const userStore = useUserStore();
     const authStore = useAuthStore();
 
+    // IM 一次性令牌落地页支持两种地址：
+    //   /auth/im?token=...      （路径式，由 Go SPA fallback 返回 index.html）
+    //   /#/auth/im?token=...    （hash 路由，route.query 可直接读到）
+    // 路径式地址在 hash 路由下会被解析成 "/" 并丢掉 token，这里统一改写成 hash 路由。
+    if (typeof window !== 'undefined') {
+      const pathname = window.location.pathname.replace(/\/+$/, '');
+      const hash = window.location.hash || '';
+      // Only rewrite the initial load (/auth/im with an empty or root hash).
+      // Once rewritten, later hash navigations (e.g. #/profile) keep the
+      // pathname /auth/im, so they must not be pulled back to the landing page.
+      const isRootHash =
+        hash === '' || hash === '#' || hash === '#/' || hash.startsWith('#/?');
+      if (pathname === '/auth/im' && isRootHash) {
+        const search = new URLSearchParams(window.location.search);
+        const searchToken = search.get('token') ?? '';
+        return {
+          path: '/auth/im',
+          query: searchToken ? { token: searchToken } : {},
+          replace: true,
+        };
+      }
+    }
+
     // wzai: real login — no auto-stub. Users must enter the token sent to them.
 
     // 基本路由，这些路由不需要进入权限拦截
@@ -94,6 +117,12 @@ function setupAccessGuard(router: Router) {
 
     // 生成路由表
     // 当前登录用户拥有的角色标识列表
+    // Ensure /api/auth/me has been fetched: the control-plane menu depends on
+    // is_root / agents roles, which are only available from that payload even
+    // when userInfo was restored from storage.
+    if (!authStore.me) {
+      await authStore.fetchUserInfo();
+    }
     const userInfo = userStore.userInfo || (await authStore.fetchUserInfo());
     const userRoles = userInfo.roles ?? [];
 

@@ -140,3 +140,36 @@ baseRequestClient.addRequestInterceptor({
     return config;
   },
 });
+
+/**
+ * "Guest" client for public endpoints that may also be called while signed in
+ * (IM one-time token redeem, registration, ...).
+ *
+ * It sends the current bearer token when one exists so authenticated purposes
+ * (link_identity / agent_invite) work, but it does NOT run the global
+ * 401 -> refresh -> logout redirect logic. Pages using it decide themselves
+ * whether a 401 means "please sign in first".
+ */
+export const guestRequestClient = new RequestClient({
+  baseURL: apiURL,
+  responseReturn: 'data',
+});
+guestRequestClient.addRequestInterceptor({
+  fulfilled: async (config) => {
+    const accessStore = useAccessStore();
+    const token = accessStore.accessToken;
+    if (token) config.headers.Authorization = `Bearer ${token}`;
+    config.headers['Accept-Language'] = preferences.app.locale;
+    const csrf = readCsrfCookie();
+    if (csrf) config.headers['X-CSRF-Token'] = csrf;
+    config.headers['X-Request-Id'] = newRequestId();
+    return config;
+  },
+});
+guestRequestClient.addResponseInterceptor(
+  defaultResponseInterceptor({
+    codeField: 'code',
+    dataField: 'data',
+    successCode: 0,
+  }),
+);
