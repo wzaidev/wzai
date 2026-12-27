@@ -18,7 +18,7 @@
 
 ## 为什么需要 CLI
 
-此前配置分散在 `wzai.yaml`、`config/chat/*.json`、`config/bot_config.toml`、`config/model_config.toml` 多处，初学者很难知道先改哪个、怎么启动、如何确认配置是否正确。
+此前配置分散在 `wzai.yaml`、`config/bot_config.toml`、`config/model_config.toml` 多处，初学者很难知道先改哪个、怎么启动、如何确认配置是否正确。
 
 现在统一由 `wzai` CLI 负责：
 

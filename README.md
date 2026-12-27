@@ -26,8 +26,8 @@
 
 ```bash
 npm install -g @wzai/cli
-wzai init      # 回答几个问题，生成 .wzai/ 配置
-wzai start     # 启动；首次会自动下载预编译运行时
+wzai init      # 只问模型/API Key/接入方式，生成 .wzai/ 并初始化数据库
+wzai start     # 启动；首次 init/start 会自动下载预编译运行时
 ```
 
 不想全局安装可以直接运行：
@@ -63,7 +63,9 @@ wzai init --yes --provider ollama --model qwen2.5:7b
 
 wzai 只有一个运行时二进制 `bin/wzai`，没有独立的 bot / core 部署模式：
 
+- **`wzai init`**：只询问模型服务商、API Key 与接入方式；昵称/端口/WebUI/OneBot 连接参数均用默认值，生成配置后初始化 SQLite 数据库 `data/wzai.db`。
 - **`wzai start` / 直接运行 `bin/wzai`**：默认启动 wzai Bot + Human Agent（Agent 核心已内嵌），提供 wzai WebUI（默认 `127.0.0.1:8080`）与 Human Agent WebUI（默认 `127.0.0.1:8010`）。
+- **`human` 是原生常驻核心插件**：与宿主共享部署目录、配置与生命周期，不可禁用/热卸载/热重载；`/api/health` 聚合 human、adapters、WebUI 状态。
 - **`bin/wzai core run`**：高级用法，直接运行原 Agent 核心（适合只需要核心的场景）；这不是另一套部署模式，统一部署目录同样可用。
 - 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS）。
 - 支持的模型服务商：DeepSeek、OpenAI、OpenRouter、SiliconFlow、Ollama 或自定义 OpenAI 兼容接口。
@@ -95,7 +97,6 @@ wzai docs build             # 构建文档站（仅源码仓库）
 ├─ config/
 │  ├─ bot_config.toml               # Human Agent / 核心配置
 │  ├─ model_config.toml             # 模型与 API Key
-│  ├─ chat/*.json                   # 聊天插件默认配置
 │  └─ core/access-control.json      # 核心访问控制默认配置
 ├─ data/  logs/
 └─ plugins/  plugins_ext/

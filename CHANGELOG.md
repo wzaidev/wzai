@@ -4,7 +4,18 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### ✨ Added
+
+- 统一运行时：单二进制 `bin/wzai` 默认启动 Bot + Human Agent，`wzai core run/config/db/plugin` 提供原核心子命令；
+- CLI 不再区分 bot/core 模式，统一生成根布局部署目录（`wzai.yaml`、`config/`、`data/`、`logs/`），旧 bot/core 布局只读兼容；
+- `human` 原生常驻插件：启动即校验运行状态，禁止禁用/热卸载/热重载，`/api/health` 聚合 human、adapters、WebUI 状态，修复 human YAML 整数配置解析，宿主支持真正重启（退出码 42），默认实例目录改为部署根 `"."`；
+- Go 内部 `maisaka` 包重命名为 `wzai`（`wzai/internal/wzai`），可见日志/标题/系统提示统一为 wzai；
+- npm 包升级为 `@wzai/cli@1.1.0`（命令 `wzai`），版权归 `wzaidev`；
+- 清理已废弃的 `config/chat/*.json` 默认配置。
+
+### ✨ Added（历史）
 
 - 开箱即用 CLI（`cli/`，Node.js ESM 零运行时依赖）：`init` 交互向导、`start` 自动编译与启动、`doctor` 诊断、`config show/validate/edit/path/wizard`、`build`、`docs`；
 - 非交互初始化：`wzai init --yes --provider ... --api-key ... --adapter ...`；

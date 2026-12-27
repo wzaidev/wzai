@@ -83,6 +83,24 @@ export async function runInit(parsed, options = {}) {
     output: processStdout,
   })
   const meta = generateProject(root, deployDir, wizardOptions)
+  let dbStatus = 'deferred'
+  if (!hasFlag(flags, 'skip-db') && process.env.WZAI_SKIP_DB_INIT !== '1') {
+    try {
+      const binPath = await ensureBinary(root, {
+        moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai', flags, quiet: true,
+      })
+      const res = spawnSync(binPath, ['core', 'db', 'migrate'], {
+        cwd: deployDir,
+        env: childEnv({ WZAI_INSTANCE_DIR: deployDir }),
+        encoding: 'utf8',
+      })
+      dbStatus = res.status === 0 ? 'ready' : 'deferred'
+    } catch {
+      dbStatus = 'deferred'
+    }
+  } else {
+    dbStatus = 'skipped'
+  }
   console.log('\n✅ 初始化完成')
   console.log(`   部署目录: ${deployDir}`)
   console.log('   运行实例: wzai（Bot + Human Agent 统一运行时）')
@@ -92,6 +110,10 @@ export async function runInit(parsed, options = {}) {
     console.log(`     模型配置: ${modelConfigPath(deployDir, LAYOUT.UNIFIED)}`)
   }
   console.log(`   接入方式: ${meta.adapter}`)
+  const dbPath = path.join(deployDir, 'data', 'wzai.db')
+  if (dbStatus === 'ready') console.log(`   数据库:   ${dbPath}（SQLite 已初始化）`)
+  else if (dbStatus === 'skipped') console.log('   数据库:   已跳过初始化')
+  else console.log(`   数据库:   ${dbPath}（首次 start 时自动初始化）`)
   if (meta.webui) console.log(`   wzai WebUI:     http://127.0.0.1:${meta.botPort}`)
   if (meta.humanWebui) console.log(`   Human Agent UI: http://127.0.0.1:${meta.humanPort}`)
   const cli = invocationPrefix(root)
@@ -536,6 +558,7 @@ export function printHelp() {
   --human-port <端口>           Human Agent WebUI 端口（默认 ${DEFAULT_HUMAN_PORT}）
   --bot-port <端口>             wzai WebUI 端口（默认 ${DEFAULT_BOT_PORT}）
   --force, -f                   覆盖已有部署配置
+  --skip-db                     跳过初始化数据库（首次 start 时自动创建）
 
 示例:
   # npm 全局安装后

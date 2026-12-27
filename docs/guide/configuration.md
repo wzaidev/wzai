@@ -11,11 +11,6 @@
 ├─ config/
 │  ├─ bot_config.toml           # Human Agent / Agent 核心配置
 │  ├─ model_config.toml         # API Key / 模型
-│  ├─ chat/                     # wzai 聊天插件默认配置
-│  │  ├─ base.json
-│  │  ├─ groups.json
-│  │  ├─ personalization.json
-│  │  └─ settings.json
 │  └─ core/
 │     └─ access-control.json    # 核心访问控制默认配置
 ├─ data/
@@ -99,6 +94,8 @@ plugin_configs:
 ```
 
 `instance_dir: "."` 表示 Human Agent 与内嵌核心的实例目录就是部署目录根：配置在 `config/`，数据在 `data/`，日志在 `logs/`。
+
+> `human` 是常驻核心插件：`enabled: false` 不再静默跳过而是启动报错，也不能热禁用/卸载/重载；纯核心模式请使用 `bin/wzai core run`。
 
 接入 OneBot v11（正向 WS，wzai 连接 NapCat / Lagrange 等实现）：
 

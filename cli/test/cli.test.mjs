@@ -20,7 +20,7 @@ function run(args, opts = {}) {
   return spawnSync(process.execPath, [cli, ...args], {
     cwd: repoRoot,
     encoding: 'utf8',
-    env: { ...process.env, WZAI_REPO_ROOT: repoRoot, ...(opts.env || {}) },
+    env: { ...process.env, WZAI_REPO_ROOT: repoRoot, WZAI_SKIP_DB_INIT: '1', ...(opts.env || {}) },
     timeout: 20000,
   })
 }
@@ -52,9 +52,6 @@ test('init --yes generates a unified wzai deployment (stdin + ollama)', () => {
   assert.match(bot, /port = 18010/)
   assert.match(bot, /host = "127\.0\.0\.1"/)
 
-  for (const name of ['base.json', 'groups.json', 'personalization.json', 'settings.json']) {
-    assert.equal(fs.existsSync(path.join(dir, 'config', 'chat', name)), true, `missing config/chat/${name}`)
-  }
   assert.equal(fs.existsSync(path.join(dir, 'config', 'core', 'access-control.json')), true)
   for (const d of ['data', 'logs', 'plugins', 'plugins_ext']) {
     assert.equal(fs.statSync(path.join(dir, d)).isDirectory(), true, `missing dir ${d}`)
@@ -289,7 +286,7 @@ test('npm package @wzai/cli is self-contained and works outside the repository',
   assert.equal(fs.existsSync(path.join(pkgRoot, 'resources', 'locales')), true)
   assert.equal(fs.existsSync(path.join(pkgRoot, 'LICENSE')), true)
 
-  const env = { ...process.env }
+  const env = { ...process.env, WZAI_SKIP_DB_INIT: '1' }
   delete env.WZAI_REPO_ROOT
   delete env.WZAI_DEPLOY_DIR
   const deployDir = tmpDir()
@@ -302,7 +299,7 @@ test('npm package @wzai/cli is self-contained and works outside the repository',
   assert.match(init.stdout, /wzai start/)
   assert.doesNotMatch(init.stdout, /node cli\/bin\/wzai\.mjs start/)
   assert.equal(fs.existsSync(path.join(deployDir, 'config', 'model_config.toml')), true)
-  assert.equal(fs.existsSync(path.join(deployDir, 'config', 'chat', 'base.json')), true)
+  assert.equal(fs.existsSync(path.join(deployDir, 'config', 'chat')), false)
   assert.equal(fs.existsSync(path.join(deployDir, 'human', 'config')), false)
 
   const doctor = spawnSync(process.execPath, [cli, 'doctor', deployDir], {

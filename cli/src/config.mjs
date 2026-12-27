@@ -231,7 +231,6 @@ export function generateProject(root, deployDir, options) {
   })
   writeText(path.join(deployDir, 'wzai.yaml'), yaml)
   ensureDir(path.join(deployDir, 'config'))
-  copyTree(templatePath(root, 'wzai', 'config', 'chat'), path.join(deployDir, 'config', 'chat'))
   copyTree(templatePath(root, 'wzai', 'config', 'core'), path.join(deployDir, 'config', 'core'))
   writeText(path.join(deployDir, 'config', 'bot_config.toml'), patchBotConfig(readText(tplBot), {
     nickname,
@@ -406,12 +405,6 @@ export function validateProject(deployDir) {
   if (layout !== LAYOUT.LEGACY_CORE) required.push(path.join(deployDir, 'wzai.yaml'))
   for (const f of required) {
     if (!fileExists(f)) errors.push(`缺少配置文件：${f}`)
-  }
-  if (layout === LAYOUT.UNIFIED || layout === LAYOUT.LEGACY_BOT) {
-    for (const name of ['base.json', 'groups.json', 'personalization.json', 'settings.json']) {
-      const f = path.join(deployDir, 'config', 'chat', name)
-      if (!fileExists(f)) warnings.push(`缺少聊天插件默认配置：${f}`)
-    }
   }
   if (layout === LAYOUT.UNIFIED) {
     const ac = path.join(deployDir, 'config', 'core', 'access-control.json')

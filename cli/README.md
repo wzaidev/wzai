@@ -19,7 +19,9 @@ wzai doctor        # 环境 / 配置 / 端口诊断
 wzai config show   # 查看配置（API Key 脱敏）
 ```
 
-统一部署目录只包含一套配置：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/chat/*.json`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。运行时只有单个二进制 `bin/wzai`：默认启动 Bot + Human Agent，`bin/wzai core run` 可直接运行内嵌 Agent 核心；旧 bot / core 部署布局仍可被自动识别并兼容启动。`--mode` 已不再需要（传入旧参数会被忽略，仍生成统一布局）。
+`init` 只询问必要选项（模型服务商、API Key、接入方式；OneBot 再问管理员 QQ），其余使用默认值，并自动准备运行时、初始化 SQLite 数据库 `data/wzai.db`（`--skip-db` 可跳过）。
+
+部署目录只包含一套配置：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。运行时只有单个二进制 `bin/wzai`：默认启动 Bot + Human Agent，`bin/wzai core run` 可直接运行内嵌 Agent 核心；旧 bot / core 部署布局仍可被自动识别并兼容启动。`--mode` 已不再需要（传入旧参数会被忽略，仍生成统一布局）。
 
 源码仓库用法：
 
@@ -28,7 +30,7 @@ node cli/bin/wzai.mjs init
 node cli/bin/wzai.mjs start
 ```
 
-从源码运行时首次 `start` 需要 Go 1.26+ 自动编译；npm 安装版首次 `start` 会从 GitHub Releases 下载对应平台的预编译运行时（Windows / Linux / macOS，amd64 / arm64）到 `~/.wzai/runtime/`，无需安装 Go。
+从源码运行时首次 `init`/`start` 需要 Go 1.26+ 自动编译；npm 安装版首次 `init`/`start` 会从 GitHub Releases 下载对应平台的预编译运行时（Windows / Linux / macOS，amd64 / arm64）到 `~/.wzai/runtime/`，无需安装 Go。`init` 会同时执行 `wzai core db migrate` 初始化 SQLite 数据库；可用 `--skip-db` 跳过。
 
 完整参数、配置指南与常见问题见 [文档站](https://wzaidev.github.io/wzai/) 或仓库根目录 `README.md`。
 

@@ -16,13 +16,13 @@ npm 包发布在 [`@wzai/cli`](https://www.npmjs.com/package/@wzai/cli)（`@wzai
 
 ## `wzai init`（别名 `onboard`）
 
-交互式生成统一部署目录与全部配置：
+交互式生成统一部署目录，只询问必要选项：模型服务商、API Key、消息接入方式（OneBot 再问管理员 QQ）；其余使用默认值。生成配置后会准备运行时并初始化 SQLite 数据库 `data/wzai.db`（可用 `--skip-db` 跳过，首次 `start` 时自动创建）：
 
 ```bash
 wzai init [部署目录]
 ```
 
-默认部署目录为 `.wzai/`（在仓库根）或当前目录下的 `.wzai/`。CLI 不再询问 bot / core 运行模式，只生成一套统一布局：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/chat/*.json`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。
+默认部署目录为 `.wzai/`（在仓库根）或当前目录下的 `.wzai/`。CLI 不再询问 bot / core 运行模式，只生成一套统一布局：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。
 
 非交互模式（`--yes` 或非 TTY 环境）：
 
@@ -47,6 +47,7 @@ wzai init --yes --provider deepseek --api-key sk-xxx --model deepseek-chat
 | `--bot-port <端口>` | wzai WebUI 端口（默认 8080） |
 | `--no-webui` / `--no-human-webui` | 关闭对应 WebUI |
 | `--force`, `-f` | 覆盖已有部署配置 |
+| `--skip-db` | 跳过初始化数据库（首次 `start` 时自动创建） |
 | `--yes`, `-y` | 全部使用默认值/给定选项，不进入交互提问 |
 
 > 旧的 `--mode bot|core` 参数已移除；为兼容旧脚本，传入 `--mode core` 等值不会报错，但仍生成同一套统一布局。

@@ -14,7 +14,7 @@ wzai 的 Agent 能力集中在统一运行时中：默认由 **Human Agent 插�
 
 ## Human Agent 插件
 
-统一布局下 `wzai.yaml` 默认启用：
+`human` 是 wzai 的原生常驻核心插件：默认随 `bin/wzai` 启动，与宿主共享同一部署目录、配置目录与生命周期。
 
 ```yaml
 plugins:
@@ -23,13 +23,16 @@ plugins:
   - human
 plugin_configs:
   human:
-    enabled: true
-    instance_dir: "."
+    instance_dir: "."            # 默认即部署目录根
     disable_webui: false
     operators: ["stdin:stdin"]   # 或 onebotv11:<QQ号>
 ```
 
-`instance_dir: "."` 表示 Human Agent 与内嵌核心共用部署目录根：配置在 `config/`，数据在 `data/`。旧 bot 布局的 `instance_dir: human` 仍然兼容。
+- `human` 不可通过 `enabled: false` 关闭，也不能热禁用、卸载或重载（这些操作会返回错误）；需要纯核心模式时使用 `bin/wzai core run`。仅在显式设置 `allow_headless: true` 时才允许跳过 human 启动。
+- 宿主启动后会校验 human 服务处于运行状态，失败会直接退出并返回非 0。
+- `instance_dir: "."` 表示 Human Agent 与内嵌核心共用部署目录根：配置在 `config/`，数据在 `data/`，日志在 `logs/`。旧 bot 布局的 `instance_dir: human` 仍兼容。
+- `/api/health` 会聚合返回 `human`、`adapters`、`webui` 等运行状态。
+- 修改 human 插件配置后需重启进程生效。
 
 聊天中的 `.human ...` 系列管理命令（状态、任务、笔记、技能、记忆、提醒、审批等）详见运行时 `.human` 帮助。
 

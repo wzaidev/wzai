@@ -17,7 +17,8 @@ npx @wzai/cli start
 
 - 只需要 **Node.js 18+**，CLI 零运行时依赖；
 - npm 包装自带配置模板（`templates/`）与 prompts / locales 资源，可在任意目录执行；
-- 首次 `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（单一二进制 `bin/wzai`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
+- 首次 `wzai init` / `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（单一二进制 `bin/wzai`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
+- `wzai init` 只询问模型服务商、API Key 与接入方式（OneBot 再问管理员 QQ），并初始化 SQLite 数据库 `data/wzai.db`（可用 `--skip-db` 跳过）；
 - 支持 Windows / Linux / macOS 的 amd64 与 arm64。
 
 ## 方式二：从源码使用
@@ -25,7 +26,7 @@ npx @wzai/cli start
 环境要求：
 
 - **Node.js 18+**（运行 CLI，无需 `npm install` 额外依赖）
-- **Go 1.26+**（首次 `wzai start` 会自动编译 `wzai/cmd/wzai` 到 `bin/wzai(.exe)`）
+- **Go 1.26+**（首次 `wzai init`/`wzai start` 会自动编译 `wzai/cmd/wzai` 到 `bin/wzai(.exe)` 并初始化数据库）
 - 可选：**pnpm**（仅重新构建 WebUI 前端时需要）
 
 ```bash

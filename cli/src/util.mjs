@@ -57,7 +57,7 @@ export function parseArgs(argv) {
   const positionals = []
   const booleanFlags = new Set([
     'yes', 'y', 'force', 'f', 'rebuild', 'help', 'h', 'version', 'v', 'no-webui',
-    'skip-doctor', 'frontend', 'all', 'json', 'quiet', 'no-color',
+    'skip-doctor', 'skip-db', 'frontend', 'all', 'json', 'quiet', 'no-color',
   ])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
