@@ -68,10 +68,14 @@ jobs:
       - name: CLI tests
         run: npm --prefix cli test
 
+      - name: CLI npm package smoke test
+        working-directory: cli
+        run: npm pack --dry-run
+
       - name: Install docs dependencies
         run: npm ci --prefix docs
 
       - name: Build VitePress docs
         env:
-          VITEPRESS_BASE: /wzai-next/
+          VITEPRESS_BASE: /wzai/
         run: npm --prefix docs run build

@@ -33,6 +33,17 @@ jobs:
         with:
           node-version: 24
 
+      - name: Verify CLI version matches tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('cli/package.json','utf8')).version)")"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} 与 cli/package.json 版本 ${PKG_VERSION} 不一致，请先更新版本号再打标签。"
+            exit 1
+          fi
+
       - name: Build platform bundles
         shell: bash
         run: |
@@ -49,7 +60,7 @@ jobs:
           )
           for entry in "${targets[@]}"; do
             read -r os arch fmt <<< "$entry"
-            name="wzai-next-${TAG}-${os}-${arch}"
+            name="wzai-${TAG}-${os}-${arch}"
             bundle="dist/${name}"
             mkdir -p "${bundle}/bin" "${bundle}/resources"
             exe=""
@@ -58,8 +69,9 @@ jobs:
             # 运行时资源：prompts / locales
             cp -R wzai/prompts "${bundle}/resources/prompts"
             cp -R wzai/locales "${bundle}/resources/locales"
-            # 配置模板与 CLI
+            # 配置模板、许可与 CLI
             cp -R templates "${bundle}/templates"
+            cp LICENSE "${bundle}/LICENSE"
             mkdir -p "${bundle}/cli"
             cp -R cli/bin cli/src cli/package.json cli/README.md "${bundle}/cli/"
 
@@ -91,6 +103,40 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+
+  npm:
+    name: Publish wzai to npm
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Publish wzai
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "::warning::未配置 NPM_TOKEN secret，跳过 npm 发布。请在仓库 Secrets 中添加 NPM_TOKEN（需 publish 权限）。"
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          if npm view "wzai@${VERSION}" version >/dev/null 2>&1; then
+            echo "wzai@${VERSION} 已发布，跳过。"
+            exit 0
+          fi
+          (cd cli && npm publish --access public --provenance)
 
   publish:
     name: Create GitHub Release
@@ -136,14 +182,16 @@ jobs:
             echo ""
             echo "### 下载"
             echo ""
-            echo "- 各平台发布包：\`wzai-next-${TAG}-<os>-<arch>.zip/.tar.gz\`"
-            echo "- CLI 包：\`wzai-next-*.tgz\`（\`npm install -g ./wzai-next-*.tgz\`）"
+            echo "- npm 包：\`npm install -g wzai\`（或 \`npx wzai init\`）"
+            echo "- 各平台发布包：\`wzai-${TAG}-<os>-<arch>.zip/.tar.gz\`"
+            echo "- CLI tarball：\`wzai-*.tgz\`（\`npm install -g ./wzai-*.tgz\`）"
             echo "- 发布包内含预编译二进制、\`resources/\`、\`templates/\` 与 \`cli/\`，无需安装 Go 即可运行。"
             echo ""
             echo "### 校验与升级"
             echo ""
-            echo "- 解压后在目录内运行 \`node cli/bin/wzai.mjs start\` 即可启动。"
-            echo "- 完整使用说明见 [文档站](https://wzaidev.github.io/wzai-next/)。"
+            echo "- npm 安装后直接运行 \`wzai init\` 与 \`wzai start\`（首次启动自动下载本版本预编译运行时）。"
+            echo "- 解压发布包后在目录内运行 \`node cli/bin/wzai.mjs start\` 即可启动。"
+            echo "- 完整使用说明见 [文档站](https://wzaidev.github.io/wzai/)。"
           } > release-notes.md
           cat release-notes.md
           gh release create "${TAG}" dist/* \
