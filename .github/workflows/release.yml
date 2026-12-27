@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: wzai/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            wzai/go.sum
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build platform bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          targets=(
+            "linux amd64 tar.gz"
+            "linux arm64 tar.gz"
+            "windows amd64 zip"
+            "windows arm64 zip"
+            "darwin amd64 tar.gz"
+            "darwin arm64 tar.gz"
+          )
+          for entry in "${targets[@]}"; do
+            read -r os arch fmt <<< "$entry"
+            name="wzai-next-${TAG}-${os}-${arch}"
+            bundle="dist/${name}"
+            mkdir -p "${bundle}/bin" "${bundle}/resources"
+            exe=""
+            if [ "$os" = "windows" ]; then exe=".exe"; fi
+
+            # 运行时资源：prompts / locales
+            cp -R wzai/prompts "${bundle}/resources/prompts"
+            cp -R wzai/locales "${bundle}/resources/locales"
+            # 配置模板与 CLI
+            cp -R templates "${bundle}/templates"
+            mkdir -p "${bundle}/cli"
+            cp -R cli/bin cli/src cli/package.json cli/README.md "${bundle}/cli/"
+
+            echo "Building wzai-bot for ${os}/${arch}..."
+            (cd wzai && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai-bot${exe}" ./cmd/wzai)
+            echo "Building maisaka for ${os}/${arch}..."
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags "-s -w" -o "${bundle}/bin/maisaka${exe}" ./cmd/maibot
+
+            if [ "$fmt" = "zip" ]; then
+              (cd dist && zip -qr "${name}.zip" "${name}")
+            else
+              tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            fi
+            rm -rf "${bundle}"
+          done
+
+      - name: Pack CLI npm tarball
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (cd cli && npm pack --pack-destination ../dist)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Generate release notes from tag-related commits
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          REPO="${GITHUB_REPOSITORY}"
+          git fetch --tags --force origin || true
+          PREV="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREV" ]; then
+            RANGE="${PREV}..${TAG}"
+            SCOPE="自上一个版本 \`${PREV}\` 以来的提交："
+          else
+            RANGE="${TAG}"
+            SCOPE="首次发布包含的提交："
+          fi
+          {
+            echo "## ${TAG} 发布说明"
+            echo ""
+            echo "${SCOPE}"
+            echo ""
+            git log --no-merges --pretty=format:"- [%h](https://github.com/${REPO}/commit/%H) %s" "${RANGE}"
+            echo ""
+            echo ""
+            echo "### 下载"
+            echo ""
+            echo "- 各平台发布包：\`wzai-next-${TAG}-<os>-<arch>.zip/.tar.gz\`"
+            echo "- CLI 包：\`wzai-next-*.tgz\`（\`npm install -g ./wzai-next-*.tgz\`）"
+            echo "- 发布包内含预编译二进制、\`resources/\`、\`templates/\` 与 \`cli/\`，无需安装 Go 即可运行。"
+            echo ""
+            echo "### 校验与升级"
+            echo ""
+            echo "- 解压后在目录内运行 \`node cli/bin/wzai.mjs start\` 即可启动。"
+            echo "- 完整使用说明见 [文档站](https://wzaidev.github.io/wzai-next/)。"
+          } > release-notes.md
+          cat release-notes.md
+          gh release create "${TAG}" dist/* \
+            --title "${TAG}" \
+            --notes-file release-notes.md \
+            --verify-tag

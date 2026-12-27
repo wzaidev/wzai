@@ -1,0 +1,64 @@
+name: 🐛 问题反馈
+description: 报告一个缺陷或异常行为
+title: "🐛 fix: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请先运行 `node cli/bin/wzai.mjs doctor` 并附上脱敏后的输出（不要粘贴 API Key、Token 或聊天隐私）。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么？预期行为是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 运行 `node cli/bin/wzai.mjs init ...`
+        2. 运行 `node cli/bin/wzai.mjs start`
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 运行模式
+      options:
+        - 完整模式 bot（wzai Bot + Human Agent）
+        - 核心模式 core（Maisaka）
+        - 仅 CLI / 文档 / 前端
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交
+      placeholder: v1.0.0 或 commit hash
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      placeholder: Windows 11 / Ubuntu 24.04，Node 24，Go 1.27
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与诊断信息（已脱敏）
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 Issue 和文档
+          required: true
+        - label: 我已移除 API Key、Token、Cookie、聊天隐私等敏感信息
+          required: true

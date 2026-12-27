@@ -1,0 +1,12 @@
+# Gitmoji 提交模板：<emoji> <type>(<scope>): <subject>
+#
+# 示例：
+# ✨ feat(cli): add setup wizard and launcher
+# 🐛 fix(agent): persist planner state on cancellation
+# 📝 docs: add vitepress documentation site
+# 👷 ci: add release workflow with tag commit notes
+# ♻️ refactor(maisaka): simplify runtime configuration flow
+# ✅ test(cli): cover non-interactive initialization
+# 🔧 chore: update ignore rules
+#
+# 主题行不超过 72 个字符，正文说明「为什么 / 做了什么」，末尾可附 Refs/Closes。

@@ -1,0 +1,43 @@
+name: ✨ 功能建议
+description: 提出新功能、改进体验或文档建议
+title: "✨ feat: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决的问题
+      description: 当前哪里不好用？为什么需要这个功能？
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的方案
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案 / 补充信息
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属范围
+      options:
+        - CLI / 开箱向导 / 启动
+        - 文档站
+        - wzai Bot / 插件 / 适配器
+        - Maisaka Agent 核心 / Human Agent
+        - ACP / 外接 Agent / Planner
+        - 前端 WebUI
+        - CI / 发布 / 仓库工程
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 Issue 和文档
+          required: true

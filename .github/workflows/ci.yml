@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-verify:
+    name: Go verify (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: wzai/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            wzai/go.sum
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure Go environment
+        shell: pwsh
+        run: |
+          go env -w GOPROXY=https://goproxy.cn,direct
+          go env -w GOSUMDB=sum.golang.google.cn
+          "CGO_ENABLED=0" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Sync drift check + build + vet + test
+        shell: pwsh
+        run: python scripts/verify_all.py --test-timeout 300s
+
+  cli-and-docs:
+    name: CLI tests & Docs build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: CLI syntax check
+        run: npm --prefix cli run check
+
+      - name: CLI tests
+        run: npm --prefix cli test
+
+      - name: Install docs dependencies
+        run: npm ci --prefix docs
+
+      - name: Build VitePress docs
+        env:
+          VITEPRESS_BASE: /wzai-next/
+        run: npm --prefix docs run build

@@ -1,0 +1,87 @@
+# 贡献指南
+
+感谢你愿意为 wzai-next 做出贡献！
+
+## 开发环境
+
+- Go 1.26+（`wzai/` 主模块与根模块）
+- Node.js 18+（CLI 与文档，CLI 零运行时依赖）
+- Python 3.10+（`scripts/verify_all.py` 与 `scripts/sync_agent_core.py`）
+- 可选：pnpm（WebUI 前端构建）
+
+```bash
+git clone https://github.com/wzaidev/wzai-next.git
+cd wzai-next
+node cli/bin/wzai.mjs doctor
+```
+
+## 仓库结构与修改规则
+
+- `wzai/` 是 wzai Bot 与 Agent 核心相关文件的**真源**；
+- 根目录 `internal/`、`pkg/`、`prompts/`、`locales/`、`cmd/maibot/` 是同步镜像；
+- 修改 Agent 核心后运行：
+
+  ```bash
+  python scripts/sync_agent_core.py
+  ```
+
+  不要直接手改根目录镜像文件；CI 的 drift-check 会检查两者一致性。
+- CLI 在 `cli/`，文档站在 `docs/`，配置模板在 `templates/`。
+
+## 提交规范（Gitmoji）
+
+所有提交标题使用 **gitmoji** 风格：
+
+```text
+<emoji> <type>(<scope>): <subject>
+```
+
+示例：
+
+- `✨ feat(cli): add setup wizard and launcher`
+- `🐛 fix(agent): persist planner state on cancellation`
+- `📝 docs: add vitepress documentation site`
+- `👷 ci: add release workflow with tag commit notes`
+- `♻️ refactor(maisaka): simplify runtime configuration flow`
+- `✅ test(cli): cover non-interactive initialization`
+- `🔧 chore: update ignore rules`
+- `⬆️ chore(deps): bump golang.org/x/text`
+
+类型可参考 [gitmoji](https://gitmoji.dev/)：`feat` / `fix` / `docs` / `style` / `refactor` / `perf` / `test` / `build` / `ci` / `chore` / `revert`。仓库已提供 `.gitmessage`，可执行 `git config commit.template .gitmessage` 启用模板。
+
+## 分支与 Pull Request
+
+1. 从 `main` 创建分支：`feat/xxx`、`fix/xxx`、`docs/xxx`；
+2. 保持改动聚焦，一个 PR 解决一件事；
+3. 补齐行为测试（Go 用 `go test`，CLI 用 `node:test`）；
+4. 更新相关文档（`docs/`、`README.md`、配置模板）；
+5. 提交 PR 前确保验证通过：
+
+   ```bash
+   # CLI
+   npm run cli:test
+   npm run cli:check
+
+   # 文档
+   npm run docs:build
+
+   # Go 全量门禁
+   python scripts/verify_all.py --test-timeout 300s
+   ```
+
+6. 按 PR 模板填写变更说明与测试证据。
+
+## 安全与隐私
+
+- **不要提交** API Key、Token、Cookie、个人聊天记录、数据库文件、`.wzai/` 部署目录或构建产物；
+- 提交日志/截图前先脱敏；
+- 发现安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开 Issue。
+
+## 发布（维护者）
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+Release 工作流会自动构建各平台发布包、生成基于 tag 间提交的发布说明并创建 GitHub Release。
