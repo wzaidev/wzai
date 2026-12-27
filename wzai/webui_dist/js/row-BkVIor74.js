@@ -1,0 +1,1 @@
+import{$ as e}from"./useConfigInject-CJU3Chey.js";import{n as t,t as n}from"./Col-BwtGaAZ-.js";var r=e(n),i=e(t);export{r as n,i as t};

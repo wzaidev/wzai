@@ -1,0 +1,123 @@
+package agent
+
+// 本文件把宿主的 InboundMessage 转成 aperson 内部会话消息。
+//
+// 关键点：session_id 必须与聊天流水线重算的结果一致，
+// 因此统一走 datamodel.CalculateSessionID（platform + account + scope + 目标）。
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	datamodel "github.com/maibot/maibot/internal/common/datamodel"
+)
+
+// SessionID 计算一条入站消息对应的内部会话 ID。
+//
+// 宿主可用它把触发器、笔记等持久化记录绑定到具体会话
+// （与 agent 内部聊天流水线使用同一套 MD5 规则）。
+func SessionID(msg InboundMessage) (string, error) {
+	adapter := strings.ToLower(strings.TrimSpace(msg.Adapter))
+	if adapter == "" {
+		return "", fmt.Errorf("agent: Adapter 不能为空")
+	}
+	return datamodel.CalculateSessionID(
+		adapter,
+		strings.TrimSpace(msg.UserID),
+		strings.TrimSpace(msg.GroupID),
+		strings.TrimSpace(msg.BotID),
+		"",
+	)
+}
+
+// toSessionMessage 构造内部会话消息。
+func toSessionMessage(msg InboundMessage, adapter string) (*datamodel.SessionMessage, error) {
+	now := msg.Timestamp
+	if now.IsZero() {
+		now = time.Now()
+	}
+	userID := strings.TrimSpace(msg.UserID)
+	groupID := strings.TrimSpace(msg.GroupID)
+	botID := strings.TrimSpace(msg.BotID)
+
+	sessionID, err := datamodel.CalculateSessionID(adapter, userID, groupID, botID, "")
+	if err != nil {
+		return nil, fmt.Errorf("agent: 计算 session_id 失败: %w", err)
+	}
+
+	message := &datamodel.SessionMessage{
+		MessageID:  strings.TrimSpace(msg.MessageID),
+		Timestamp:  now,
+		ReceivedAt: &now,
+		Platform:   adapter,
+		SessionID:  sessionID,
+	}
+	if message.MessageID == "" {
+		message.MessageID = fmt.Sprintf("%s_%d", adapter, now.UnixNano())
+	}
+	if botID != "" {
+		account := botID
+		message.AccountID = &account
+	}
+
+	user := datamodel.UserInfo{UserID: userID, UserNickname: msg.UserName}
+	if strings.TrimSpace(msg.CardName) != "" {
+		card := msg.CardName
+		user.UserCardname = &card
+	}
+	message.MessageInfo.UserInfo = user
+	if groupID != "" {
+		message.MessageInfo.GroupInfo = &datamodel.GroupInfo{
+			GroupID:   groupID,
+			GroupName: msg.GroupName,
+		}
+	}
+
+	// 内容段：@ → 引用 → 文本 → 图片。
+	sequence := datamodel.NewMessageSequence()
+	for _, at := range msg.At {
+		at = strings.TrimSpace(at)
+		if at == "" {
+			continue
+		}
+		sequence.Add(&datamodel.AtComponent{TargetUserID: at})
+	}
+	if replyTo := strings.TrimSpace(msg.ReplyTo); replyTo != "" {
+		sequence.Add(&datamodel.ReplyComponent{TargetMessageID: replyTo})
+		message.ReplyTo = &replyTo
+	}
+	text := strings.TrimSpace(msg.Text)
+	if text != "" {
+		sequence.Add(&datamodel.TextComponent{Text: text})
+	}
+	for _, img := range msg.Images {
+		if len(img.Data) == 0 {
+			continue
+		}
+		sequence.Add(&datamodel.ImageComponent{
+			ByteComponent: datamodel.ByteComponent{BinaryData: img.Data},
+		})
+	}
+	message.RawMessage = sequence
+
+	plain := text
+	message.ProcessedPlainText = &plain
+	message.IsPicture = len(msg.Images) > 0
+	message.IsAt = len(msg.At) > 0
+	message.IsMentioned = msg.Mentioned || mentioned(msg.At, botID)
+	return message, nil
+}
+
+// mentioned 判断 @ 列表是否包含机器人。
+func mentioned(at []string, botID string) bool {
+	if botID == "" {
+		return false
+	}
+	for _, id := range at {
+		if strings.TrimSpace(id) == botID {
+			return true
+		}
+	}
+	return false
+}

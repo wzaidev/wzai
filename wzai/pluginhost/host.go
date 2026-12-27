@@ -1,0 +1,406 @@
+// Package pluginhost loads external native plugins (.dll/.so/.dylib) that
+// export the wzai C ABI and speak the pluginabi JSON-RPC protocol.
+package pluginhost
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/wzai/wzai/pluginabi"
+)
+
+// IsPluginFile reports whether a filename looks like a loadable plugin.
+func IsPluginFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".dll", ".so", ".dylib":
+		return true
+	}
+	return false
+}
+
+// PluginInfo is what a plugin declares at register time.
+type PluginInfo struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Description string   `json:"description"`
+	Events      []string `json:"events"` // route patterns it wants (informational)
+	// Kind is "adapter" for external protocol adapters (empty = regular plugin).
+	Kind string `json:"kind,omitempty"`
+	// Schema is the adapter config schema (json object) when Kind == "adapter".
+	Schema json.RawMessage `json:"schema,omitempty"`
+}
+
+// HostCallHandler serves plugin -> host requests.
+type HostCallHandler func(req pluginabi.RPCRequest) pluginabi.RPCResponse
+
+// Handle is a live connection to a loaded native plugin.
+type Handle struct {
+	mu           sync.Mutex
+	path         string
+	lib          *nativeLib
+	api          *pluginAPIRaw
+	info         PluginInfo
+	onCall       HostCallHandler
+	closed       atomic.Bool
+	logger       *slog.Logger
+	nextID       atomic.Uint64
+	hostSlot     uint64
+	callPluginFn func(method, payload string) (string, error) // in-memory override
+}
+
+// Host manages all loaded external plugins.
+type Host struct {
+	mu     sync.Mutex
+	loaded map[string]*Handle // by path
+	logger *slog.Logger
+}
+
+func New(logger *slog.Logger) *Host {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Host{loaded: map[string]*Handle{}, logger: logger}
+}
+
+// host call trampoline registry kept for cgo builds; no-cgo builds route
+// host calls through the plugin's own call entry ("host.call" method).
+var (
+	hostRegistryMu sync.Mutex
+)
+
+// 装载器接缝：打开动态库与 ABI 握手两步。
+//
+// 真实装载需要原生动态库，而 race 构建下不能把 Go c-shared 插件装进测试进程，
+// 于是「版本错位被拒绝」「失败不被登记」这类装载期不变式没法直接驱动 Load 覆盖。
+// 把这两步提成可替换的函数变量后，测试可以注入假实现；默认值就是原来的实现，
+// 因此生产行为完全不变。
+var (
+	openPluginLib = func(path string) (*nativeLib, error) { return dlopen(path) }
+	handshakeABI  = func(lib *nativeLib, hostAPI *hostAPIRaw) (*pluginAPIRaw, error) {
+		return lib.callInit(hostAPI)
+	}
+)
+
+// Load opens the library and performs the ABI handshake.
+func (h *Host) Load(path string) (*Handle, error) {
+	h.mu.Lock()
+	if _, dup := h.loaded[path]; dup {
+		h.mu.Unlock()
+		return nil, fmt.Errorf("plugin already loaded: %s", path)
+	}
+	h.mu.Unlock()
+
+	lib, err := openPluginLib(path)
+	if err != nil {
+		return nil, err
+	}
+	handle := &Handle{path: path, lib: lib, logger: h.logger}
+
+	// The host API we hand to the plugin. Function pointers can't cross
+	// the C boundary directly from Go without cgo callbacks, so we use a
+	// pre-allocated trampoline assembled in asm-free fashion: the plugin
+	// calls our exported stub `wzai_host_call_bridge`, and we resolve the
+	// handle via a per-plugin slot id encoded in the method string.
+	// Simpler and ABI-safe: plugins get their host calls answered by
+	// calling the exported C stub with (slot_id, method, payload).
+	slot := newHostSlot(handle)
+	handle.hostSlot = slot
+	// 握手或校验失败时必须回收 slot：否则每次失败的装载都会在全局 hostSlots
+	// 里留下一条永不回收的记录（还会连带留住 Handle 及其持有的资源）。
+	registered := false
+	defer func() {
+		if !registered {
+			freeHostSlot(slot)
+		}
+	}()
+
+	hostAPI := &hostAPIRaw{abi: pluginabi.ABIVersion, callFn: hostBridgeTrampoline(), slot: slot}
+	api, err := handshakeABI(lib, hostAPI)
+	if err != nil {
+		lib.close()
+		return nil, err
+	}
+	// 校验插件声明的 ABI 版本。
+	//
+	// 以前这里**从来不比对**：版本错位的插件会被直接加载，
+	// 之后表现为难以定位的崩溃或数据错乱，而不是一句明确的
+	// 「ABI 版本不兼容」。ABI 结构体布局变了，旧插件直接无法工作，
+	// 必须在装载时就拦下来。
+	if api == nil {
+		lib.close()
+		return nil, fmt.Errorf("插件 %s 初始化返回空 API", path)
+	}
+	if err := checkPluginABI(api.abi); err != nil {
+		lib.close()
+		return nil, fmt.Errorf("插件 %s: %w", path, err)
+	}
+	handle.api = api
+
+	h.mu.Lock()
+	h.loaded[path] = handle
+	h.mu.Unlock()
+	registered = true
+	// Name is only known after plugin.register; log at Register time instead.
+	return handle, nil
+}
+
+// checkPluginABI 校验插件声明的 ABI 版本是否与宿主兼容。
+//
+// 抽成独立函数是为了能脱离原生 DLL 测试这段逻辑 ——
+// 真正的装载路径需要原生插件，而 race 构建下不能加载 Go c-shared 插件。
+func checkPluginABI(pluginABI uint64) error {
+	return pluginabi.Negotiate(pluginabi.Version{ABI: pluginABI})
+}
+
+// UnloadPath unloads by path.
+func (h *Host) UnloadPath(path string) bool {
+	h.mu.Lock()
+	handle, ok := h.loaded[path]
+	if ok {
+		delete(h.loaded, path)
+	}
+	h.mu.Unlock()
+	if !ok {
+		return false
+	}
+	handle.Unload()
+	return true
+}
+
+// ShutdownAll unloads everything.
+func (h *Host) ShutdownAll() {
+	h.mu.Lock()
+	handles := make([]*Handle, 0, len(h.loaded))
+	for _, x := range h.loaded {
+		handles = append(handles, x)
+	}
+	h.loaded = map[string]*Handle{}
+	h.mu.Unlock()
+	for _, x := range handles {
+		x.Unload()
+	}
+}
+
+func (x *Handle) SetHostCallHandler(fn HostCallHandler) {
+	x.mu.Lock()
+	x.onCall = fn
+	x.mu.Unlock()
+}
+
+// Register performs plugin.register and stores the PluginInfo.
+func (x *Handle) Register() (PluginInfo, error) {
+	res, err := x.callPlugin(pluginabi.MethodPluginRegister, "")
+	if err != nil {
+		return x.info, err
+	}
+	var info PluginInfo
+	if err := json.Unmarshal([]byte(res), &info); err != nil {
+		return info, fmt.Errorf("plugin.register: bad response %q: %w", res, err)
+	}
+	if info.Name == "" {
+		return info, fmt.Errorf("plugin.register: empty name")
+	}
+	x.mu.Lock()
+	x.info = info
+	x.mu.Unlock()
+	return info, nil
+}
+
+// Setup passes per-plugin config to the plugin.
+func (x *Handle) Setup(configJSON json.RawMessage) error {
+	_, err := x.callPlugin(pluginabi.MethodPluginSetup, string(configJSON))
+	return err
+}
+
+// DispatchEvent forwards an event to the plugin (synchronous).
+func (x *Handle) DispatchEvent(eventJSON json.RawMessage) {
+	_, _ = x.callPlugin(pluginabi.MethodEventDispatch, string(eventJSON))
+}
+
+// CallPlugin invokes an arbitrary method on the plugin. Used by the
+// external-adapter wrapper for adapter.* methods.
+func (x *Handle) CallPlugin(method string, payload []byte) (json.RawMessage, error) {
+	res, err := x.callPlugin(method, string(payload))
+	return json.RawMessage(res), err
+}
+
+// Shutdown asks the plugin to clean up.
+func (x *Handle) Shutdown() {
+	if x.closed.Load() {
+		return
+	}
+	_, _ = x.callPlugin(pluginabi.MethodPluginShutdown, "")
+}
+
+// Closed reports whether the handle has been unloaded (or closed).
+//
+// 关闭是幂等的：重复调用 Unload 只有第一次生效，后续调用直接返回。
+func (x *Handle) Closed() bool {
+	if x == nil {
+		return true
+	}
+	return x.closed.Load()
+}
+
+// Unload shuts down and frees the library.
+func (x *Handle) Unload() {
+	// closed.Swap 保证关闭是幂等的：第二次调用直接返回，不会重复
+	// 关闭插件或重复释放模块。
+	if x.closed.Swap(true) {
+		return
+	}
+	// 注意顺序：closed 已经置位，因此这里的 Shutdown() 会被
+	// 「plugin closed」短路掉 —— 这与改动前的行为完全一致
+	// （原来也是先 Swap(true) 再 Shutdown()）。
+	// 真正需要通知插件优雅退出时，调用方应在 Unload 之前先调 Shutdown()。
+	x.Shutdown()
+	x.mu.Lock()
+	lib := x.lib
+	x.mu.Unlock()
+	if lib != nil {
+		// lib.close 对 Go c-shared 插件**不会**调用 FreeLibrary，
+		// 详见 loader_windows.go / loader_unix.go 的注释。
+		lib.close()
+	}
+	if x.hostSlot != 0 {
+		freeHostSlot(x.hostSlot)
+	}
+}
+
+// callPlugin 是宿主调用第三方插件的唯一边界。
+//
+// 这里必须做 panic 兜底：第三方插件（尤其是 in-memory / 进程内实现）panic 时，
+// 如果不 recover，panic 会沿调用栈冒泡到事件总线 / 主循环，把整个 bot 带崩。
+// 因此在插件调用边界统一 recover，并把 panic 转成 error 上报给调用方与日志。
+func (x *Handle) callPlugin(method, payload string) (res string, err error) {
+	if x.closed.Load() {
+		return "", fmt.Errorf("plugin closed")
+	}
+	x.mu.Lock()
+	api := x.api
+	lib := x.lib
+	fn := x.callPluginFn
+	x.mu.Unlock()
+
+	// For Go c-shared plugins the plugin may return api.callFn == 0 and rely on
+	// the host resolving exported symbols by name. We resolve once and cache.
+	//
+	// 注意：解析结果写回 api 必须在 x.mu 保护下进行，否则并发调用会
+	// 对 api.callFn 形成数据竞争（-race 会直接报错）。
+	x.mu.Lock()
+	if lib != nil && api != nil && api.callFn == 0 {
+		if callPtr, err := lib.lookup("plugin_call"); err == nil && callPtr != 0 {
+			api.callFn = callPtr
+		}
+		if shutPtr, err := lib.lookup("plugin_shutdown"); err == nil && shutPtr != 0 {
+			api.shutFn = shutPtr
+		}
+	}
+	x.mu.Unlock()
+
+	// 插件调用边界：任何 panic 都被吞掉并转成错误，绝不让它掀翻宿主。
+	return pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
+		var res string
+		var err error
+		switch {
+		case fn != nil:
+			// 进程内插件实现（InMemoryPlugin 等）。
+			res, err = fn(method, payload)
+		case lib == nil:
+			// 句柄从未成功装载（lib 为空）：必须给出明确错误，
+			// 而不是让 nil 解引用把宿主带崩。
+			return "", fmt.Errorf("plugin %s has no native library loaded", x.pluginName())
+		default:
+			res, err = lib.callPlugin(api, method, payload)
+		}
+		if err == nil && (method == pluginabi.MethodEventDispatch || method == pluginabi.MethodPluginSetup) {
+			// plugin may answer with host-call requests batched in the response;
+			// convention: response is JSON with optional "host" array of requests.
+			var env struct {
+				Result json.RawMessage        `json:"result"`
+				Host   []pluginabi.RPCRequest `json:"host"`
+				Error  string                 `json:"error"`
+			}
+			if json.Unmarshal([]byte(res), &env) == nil && len(env.Host) > 0 {
+				x.serveHostCalls(env.Host)
+			}
+		}
+		return res, err
+	})
+}
+
+// pluginName 返回插件名（未注册时退化为路径），仅用于日志与错误信息。
+func (x *Handle) pluginName() string {
+	x.mu.Lock()
+	name := x.info.Name
+	x.mu.Unlock()
+	if name == "" {
+		return x.path
+	}
+	return name
+}
+
+// serveHostCalls 服务插件发起的宿主调用。
+//
+// 宿主侧的回调同样属于「插件可触发的代码路径」，因此这里也做 panic 兜底：
+// 一个插件在处理 host.reply 时崩溃，不应该连带其它插件的调用一起失败。
+func (x *Handle) serveHostCalls(reqs []pluginabi.RPCRequest) {
+	x.mu.Lock()
+	fn := x.onCall
+	x.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	for _, req := range reqs {
+		// 每次调用独立 recover：单个请求出错不影响后续请求。
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					if x.logger != nil {
+						x.logger.Error("plugin host-call panic contained",
+							"plugin", x.pluginName(), "method", req.Method, "err", r)
+					}
+				}
+			}()
+			fn(req)
+		}()
+	}
+}
+
+// hostCall is invoked from the C trampoline (cgo builds): (slot, method,
+// payload) -> string. On no-cgo builds, host calls arrive as "host.call"
+// plugin->plugin calls handled in Handle.callPlugin.
+//
+// 这条路径由 C 侧直接回调，panic 一旦跨过 cgo 边界就是进程级致命错误，
+// 因此必须在这里兜底：插件侧的回调 panic 只能被吞掉并返回空串。
+func hostCall(slot uint64, method, payload string) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = ""
+		}
+	}()
+	hostSlotsMu.Lock()
+	x := hostSlots[slot]
+	hostSlotsMu.Unlock()
+	if x == nil {
+		return ""
+	}
+	var req pluginabi.RPCRequest
+	if err := json.Unmarshal([]byte(payload), &req); err != nil {
+		req = pluginabi.RPCRequest{Method: method, Payload: json.RawMessage(payload)}
+	}
+	x.mu.Lock()
+	fn := x.onCall
+	x.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	resp := fn(req)
+	raw, _ := json.Marshal(resp)
+	return string(raw)
+}

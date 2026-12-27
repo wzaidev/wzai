@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow, noarchive" />
+<title>wzai 控制台</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">wzai <span class="ver" id="version-badge">…</span></div>
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="overview">概览</button>
+    <button class="tab" data-tab="chat">聊天</button>
+    <button class="tab" data-tab="config">配置</button>
+    <button class="tab" data-tab="model">模型</button>
+    <button class="tab" data-tab="plugin">插件</button>
+    <button class="tab" data-tab="memory">记忆</button>
+    <button class="tab" data-tab="emoji">表情</button>
+    <button class="tab" data-tab="logs">日志</button>
+    <button class="tab" data-tab="delivery">投递记录</button>
+  </nav>
+  <div class="session">
+    <span id="auth-state">未登录</span>
+    <button id="logout-btn" class="ghost">登出</button>
+  </div>
+</header>
+
+<main id="panels">
+  <!-- 登录 -->
+  <section class="panel" id="panel-login">
+    <div class="card narrow">
+      <h2>访问验证</h2>
+      <p class="hint">输入 WebUI 访问令牌（首次启动可从日志中查看临时令牌）。</p>
+      <input type="password" id="token-input" placeholder="access token" autocomplete="off" />
+      <button id="login-btn">登录</button>
+      <div class="msg" id="login-msg"></div>
+    </div>
+  </section>
+
+  <!-- 概览 -->
+  <section class="panel active" id="panel-overview">
+    <div class="grid">
+      <div class="card"><h3>消息总数</h3><div class="big" id="ov-messages">–</div></div>
+      <div class="card"><h3>回复数量</h3><div class="big" id="ov-replies">–</div></div>
+      <div class="card"><h3>模型请求</h3><div class="big" id="ov-requests">–</div></div>
+      <div class="card"><h3>Token 消耗</h3><div class="big" id="ov-tokens">–</div></div>
+      <div class="card"><h3>总成本 (USD)</h3><div class="big" id="ov-cost">–</div></div>
+      <div class="card"><h3>平均响应 (秒)</h3><div class="big" id="ov-latency">–</div></div>
+    </div>
+    <div class="card">
+      <h3>模型调用统计</h3>
+      <table id="ov-model-table"><thead><tr>
+        <th>模型</th><th>请求数</th><th>输入 Token</th><th>输出 Token</th><th>成本</th><th>平均耗时</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>系统状态</h3>
+      <div class="kv" id="ov-system">–</div>
+    </div>
+    <div class="card">
+      <h3>首页资讯</h3>
+      <div id="ov-news" class="hint">加载中…</div>
+    </div>
+  </section>
+
+  <!-- 聊天 -->
+  <section class="panel" id="panel-chat">
+    <div class="split">
+      <div class="side">
+        <div class="side-head">
+          <input id="chat-search" placeholder="筛选会话" />
+          <button id="chat-refresh" class="ghost">刷新</button>
+        </div>
+        <ul id="session-list" class="list"></ul>
+      </div>
+      <div class="main">
+        <div class="main-head">
+          <span id="chat-title">选择会话查看消息</span>
+          <div class="row" style="margin:0">
+            <input id="chat-send-input" placeholder="注入一条消息…" style="flex:1" />
+            <button id="chat-send-btn">发送</button>
+          </div>
+        </div>
+        <div id="message-list" class="messages"></div>
+        <div class="pager" id="chat-pager"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 配置 -->
+  <section class="panel" id="panel-config">
+    <div class="card">
+      <div class="row">
+        <label>配置段</label>
+        <select id="config-section"></select>
+        <button id="config-load">读取</button>
+        <button id="config-save">保存补丁</button>
+        <button id="config-save-all" class="ghost">保存全部</button>
+      </div>
+      <textarea id="config-json" spellcheck="false" rows="24"></textarea>
+      <div class="row">
+        <input id="config-path" placeholder="bot.nickname 等点号路径" style="flex:1" />
+        <input id="config-value" placeholder="新值（JSON）" style="flex:1" />
+        <button id="config-patch">按路径修改</button>
+      </div>
+      <div class="msg" id="config-msg"></div>
+    </div>
+    <div class="card">
+      <h3>工具权限级别（可视化编辑）</h3>
+      <p class="hint" id="tool-levels-help"></p>
+      <table id="tool-levels-table"><thead><tr>
+        <th>工具名 / 权限键</th><th>级别</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+      <div class="row">
+        <input id="tool-level-add-key" placeholder="工具名，或 MCP 完整权限键 server__tool" style="flex:1" />
+        <select id="tool-level-add-level">
+          <option value="open">open</option>
+          <option value="operator">operator</option>
+          <option value="admin">admin</option>
+        </select>
+        <button id="tool-level-add" class="ghost">添加</button>
+      </div>
+      <div class="row">
+        <button id="tool-levels-save">保存权限级别</button>
+        <button id="tool-levels-reload" class="ghost">重新读取</button>
+      </div>
+      <div class="msg" id="tool-levels-msg"></div>
+    </div>
+    <div class="card">
+      <h3>配置 Schema（顶层段）</h3>
+      <pre id="config-schema" class="code">–</pre>
+    </div>
+  </section>
+
+  <!-- 模型 -->
+  <section class="panel" id="panel-model">
+    <div class="card">
+      <h3>API 提供商</h3>
+      <table id="provider-table"><thead><tr>
+        <th>名称</th><th>base_url</th><th>client_type</th><th>auth</th><th>连接测试</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>模型列表</h3>
+      <table id="model-table"><thead><tr>
+        <th>名称</th><th>标识</th><th>类型</th><th>提供商</th><th>视觉</th><th>价格(入/出)</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>任务配置</h3>
+      <table id="task-table"><thead><tr>
+        <th>任务</th><th>模型</th><th>策略</th><th>温度</th><th>max_tokens</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- 插件 -->
+  <section class="panel" id="panel-plugin">
+    <div class="card">
+      <h3>插件</h3>
+      <button id="plugin-refresh" class="ghost">刷新</button>
+      <table id="plugin-table"><thead><tr>
+        <th>ID</th><th>名称</th><th>版本</th><th>启用</th><th>状态</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>MCP 服务器</h3>
+      <button id="mcp-refresh" class="ghost">刷新</button>
+      <button id="mcp-reload">重载连接</button>
+      <table id="mcp-table"><thead><tr>
+        <th>名称</th><th>启用</th><th>传输</th><th>已连接</th><th>协议</th><th>工具数</th>
+      </tr></thead><tbody></tbody></table>
+      <h3 style="margin-top:14px">工具过滤（include / exclude）</h3>
+      <!-- 口径说明：这是用户唯一能看到的地方，必须讲清楚白名单/黑名单/
+           通配/空串/生效时机 ⇒ 少说一句就可能被误用。 -->
+      <div id="mcp-filter-help" class="hint"></div>
+      <div class="row">
+        <label>服务器</label>
+        <select id="mcp-filter-server"></select>
+      </div>
+      <div class="row">
+        <label>include（白名单）</label>
+        <input id="mcp-filter-include" placeholder="逗号分隔，支持通配，如 search_*" style="flex:1" />
+      </div>
+      <div class="row">
+        <label>exclude（黑名单）</label>
+        <input id="mcp-filter-exclude" placeholder="逗号分隔，支持通配" style="flex:1" />
+      </div>
+      <div class="row">
+        <button id="mcp-filter-save">保存并重载 MCP</button>
+      </div>
+      <div class="msg" id="mcp-filter-msg"></div>
+      <!-- 工具清单：模型看到的是「工具名」，登记用的是「权限键」⇒
+           两者不同 ⇒ 运维照着工具名登记就会"登记了却不生效" ✗
+           ⇒ 这一列必须显眼、且可一键复制 ✓。
+           ⚠️ 放在**过滤表单这张卡里**（不新开一张卡 ⇒ 运维一眼看全 ✓）。 -->
+      <h3 style="margin-top:14px">工具清单与权限键</h3>
+      <div id="mcp-tool-authz-help" class="hint"></div>
+      <table id="mcp-tool-table"><thead><tr>
+        <th>服务器</th><th>工具名</th><th>权限键</th>
+      </tr></thead><tbody></tbody></table>
+      <div class="msg" id="mcp-tool-msg"></div>
+    </div>
+    <div class="card">
+      <h3>联网搜索测试</h3>
+      <div class="row">
+        <input id="ws-query" placeholder="搜索关键词" style="flex:1" />
+        <button id="ws-search">搜索</button>
+      </div>
+      <pre id="ws-result" class="code">–</pre>
+    </div>
+  </section>
+
+  <!-- 记忆 -->
+  <section class="panel" id="panel-memory">
+    <div class="card">
+      <div class="row">
+        <input id="memory-query" placeholder="语义检索关键词" />
+        <input id="memory-limit" type="number" value="10" min="1" max="200" />
+        <button id="memory-search">搜索</button>
+      </div>
+      <div class="msg" id="memory-msg"></div>
+      <table id="memory-table"><thead><tr>
+        <th>ID</th><th>内容</th><th>来源</th><th>会话</th><th>得分</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>内核统计</h3>
+      <div class="kv" id="memory-stats">–</div>
+      <h3>段落</h3>
+      <table id="paragraph-table"><thead><tr>
+        <th>Hash</th><th>内容</th><th>来源</th><th>更新时间</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- 表情 -->
+  <section class="panel" id="panel-emoji">
+    <div class="card">
+      <h3>统计摘要</h3>
+      <div class="kv" id="emoji-summary">–</div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <input id="emoji-search" placeholder="描述 / 哈希关键词" />
+        <select id="emoji-registered"><option value="">全部</option><option value="true">已注册</option><option value="false">未注册</option></select>
+        <button id="emoji-search-btn">查询</button>
+      </div>
+      <table id="emoji-table"><thead><tr>
+        <th>ID</th><th>描述</th><th>哈希</th><th>状态</th><th>使用次数</th><th>注册</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+      <div class="pager" id="emoji-pager"></div>
+    </div>
+    <div class="card">
+      <h3>表达方式</h3>
+      <table id="expr-table"><thead><tr>
+        <th>ID</th><th>情境</th><th>风格</th><th>内容</th><th>审核</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h3>黑话</h3>
+      <table id="jargon-table"><thead><tr>
+        <th>ID</th><th>内容</th><th>释义</th><th>次数</th><th>完成</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- 日志 -->
+  <section class="panel" id="panel-logs">
+    <div class="card">
+      <div class="row">
+        <label>级别</label>
+        <select id="log-level">
+          <option value="">全部</option>
+          <option value="DEBUG">DEBUG</option>
+          <option value="INFO">INFO</option>
+          <option value="WARNING">WARNING</option>
+          <option value="ERROR">ERROR</option>
+          <option value="CRITICAL">CRITICAL</option>
+        </select>
+        <input id="log-module" placeholder="模块名过滤" />
+        <button id="log-reload" class="ghost">获取历史</button>
+        <span class="conn" id="log-conn">未连接</span>
+      </div>
+      <div id="log-stream" class="logs"></div>
+    </div>
+  </section>
+  <!-- 投递记录 -->
+  <section class="panel" id="panel-delivery">
+    <!-- 口径说明单独占一屏，放在最上面：**不能藏起来** ——
+         否则用户会把 kind=sent 误读成「用户看到了」。 -->
+    <div class="card">
+      <h3>口径说明</h3>
+      <div id="delivery-note" class="hint"></div>
+    </div>
+    <div class="card">
+      <h3>结果不确定的投递（可能已送达，禁止自动重发）</h3>
+      <div class="row">
+        <button id="delivery-refresh" class="ghost">刷新</button>
+      </div>
+      <table id="delivery-table"><thead><tr>
+        <th>投递标识</th><th>结果</th><th>目标</th><th>尝试</th><th>分段</th><th>原因</th><th>时间</th>
+      </tr></thead><tbody></tbody></table>
+      <div class="msg" id="delivery-msg"></div>
+    </div>
+    <div class="card">
+      <h3>待人工续传（只补发尚未送达的剩余分段；不自动重发）</h3>
+      <div class="row">
+        <button id="delivery-resumable-refresh" class="ghost">刷新待续传</button>
+      </div>
+      <p class="hint" id="delivery-resume-note"></p>
+      <table id="delivery-resumable-table"><thead><tr>
+        <th>投递标识</th><th>目标</th><th>已送达/总段数</th><th>结果</th><th>原因</th><th>时间</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+      <div class="msg" id="delivery-resumable-msg"></div>
+    </div>
+    <div class="card">
+      <h3>投递明细（一次投递的全部尝试）</h3>
+      <div class="row">
+        <input id="delivery-lookup" placeholder="按投递标识查全部尝试记录…" />
+        <button id="delivery-lookup-btn">查询</button>
+      </div>
+      <table id="delivery-detail-table"><thead><tr>
+        <th>投递标识</th><th>结果</th><th>目标</th><th>尝试</th><th>分段</th><th>平台消息 ID</th><th>原因</th><th>时间</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

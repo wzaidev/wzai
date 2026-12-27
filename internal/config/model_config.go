@@ -1,0 +1,421 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+// AuthType 是 OpenAI 兼容接口的鉴权方式。
+type AuthType string
+
+// 鉴权方式常量。
+const (
+	AuthBearer AuthType = "bearer"
+	AuthHeader AuthType = "header"
+	AuthQuery  AuthType = "query"
+	AuthNone   AuthType = "none"
+)
+
+// ReasoningParseMode 是推理内容解析策略。
+type ReasoningParseMode string
+
+// 推理内容解析策略常量。
+const (
+	ReasoningAuto     ReasoningParseMode = "auto"
+	ReasoningNative   ReasoningParseMode = "native"
+	ReasoningThinkTag ReasoningParseMode = "think_tag"
+	ReasoningNone     ReasoningParseMode = "none"
+)
+
+// ToolArgumentParseMode 是工具调用参数解析策略。
+type ToolArgumentParseMode string
+
+// 工具参数解析策略常量。
+const (
+	ToolArgAuto         ToolArgumentParseMode = "auto"
+	ToolArgStrict       ToolArgumentParseMode = "strict"
+	ToolArgRepair       ToolArgumentParseMode = "repair"
+	ToolArgDoubleDecode ToolArgumentParseMode = "double_decode"
+)
+
+// APIProvider 描述一个 API 提供方。
+type APIProvider struct {
+	Name                  string                `toml:"name" json:"name"`
+	BaseURL               string                `toml:"base_url" json:"base_url"`
+	APIKey                string                `toml:"api_key" json:"-"`
+	ClientType            string                `toml:"client_type" json:"client_type"`
+	AuthType              AuthType              `toml:"auth_type" json:"auth_type"`
+	AuthHeaderName        string                `toml:"auth_header_name" json:"auth_header_name"`
+	AuthHeaderPrefix      string                `toml:"auth_header_prefix" json:"auth_header_prefix"`
+	AuthQueryName         string                `toml:"auth_query_name" json:"auth_query_name"`
+	DefaultHeaders        map[string]string     `toml:"default_headers" json:"default_headers"`
+	DefaultQuery          map[string]string     `toml:"default_query" json:"default_query"`
+	Organization          string                `toml:"organization" json:"organization"`
+	Project               string                `toml:"project" json:"project"`
+	ModelListEndpoint     string                `toml:"model_list_endpoint" json:"model_list_endpoint"`
+	ReasoningParseMode    ReasoningParseMode    `toml:"reasoning_parse_mode" json:"reasoning_parse_mode"`
+	ToolArgumentParseMode ToolArgumentParseMode `toml:"tool_argument_parse_mode" json:"tool_argument_parse_mode"`
+	MaxRetry              int                   `toml:"max_retry" json:"max_retry"`
+	Timeout               int                   `toml:"timeout" json:"timeout"`
+	RetryInterval         int                   `toml:"retry_interval" json:"retry_interval"`
+}
+
+// Validate 检查提供方配置的完整性。
+func (p *APIProvider) Validate() error {
+	if p.Name == "" {
+		return errors.New("配置校验失败: api_providers.name 不能为空")
+	}
+	if p.AuthType != AuthNone && p.APIKey == "" {
+		return fmt.Errorf("配置校验失败: 提供方 %s 的 api_key 为空", p.Name)
+	}
+	if p.BaseURL == "" && p.ClientType != "gemini" {
+		return fmt.Errorf("配置校验失败: 提供方 %s 的 base_url 为空", p.Name)
+	}
+	if p.AuthType == AuthHeader && strings.TrimSpace(p.AuthHeaderName) == "" {
+		return fmt.Errorf("配置校验失败: 提供方 %s 在 auth_type=header 时 auth_header_name 不能为空", p.Name)
+	}
+	if p.AuthType == AuthQuery && strings.TrimSpace(p.AuthQueryName) == "" {
+		return fmt.Errorf("配置校验失败: 提供方 %s 在 auth_type=query 时 auth_query_name 不能为空", p.Name)
+	}
+	return nil
+}
+
+// ModelPricePeriod 是按时段生效的模型价格。
+type ModelPricePeriod struct {
+	StartTime    string  `toml:"start_time" json:"start_time"`
+	EndTime      string  `toml:"end_time" json:"end_time"`
+	PriceIn      float64 `toml:"price_in" json:"price_in"`
+	PriceOut     float64 `toml:"price_out" json:"price_out"`
+	CachePriceIn float64 `toml:"cache_price_in" json:"cache_price_in"`
+}
+
+// ModelInfo 描述一个可用模型。
+type ModelInfo struct {
+	ModelType       string             `toml:"model_type" json:"model_type"`
+	ModelIdentifier string             `toml:"model_identifier" json:"model_identifier"`
+	Name            string             `toml:"name" json:"name"`
+	APIProvider     string             `toml:"api_provider" json:"api_provider"`
+	PriceIn         float64            `toml:"price_in" json:"price_in"`
+	CachePriceIn    float64            `toml:"cache_price_in" json:"cache_price_in"`
+	PriceOut        float64            `toml:"price_out" json:"price_out"`
+	PricePeriods    []ModelPricePeriod `toml:"price_periods" json:"price_periods"`
+	Temperature     *float64           `toml:"temperature" json:"temperature"`
+	SendTemperature bool               `toml:"send_temperature" json:"send_temperature"`
+	MaxTokens       *int               `toml:"max_tokens" json:"max_tokens"`
+	// ContextLength 是模型的上下文窗口（token）。
+	//
+	// 用于按 token 占用触发上下文压缩（对齐 Hermes 的 context_compressor）。
+	// 0 表示未知——此时按消息条数触发。
+	ContextLength   int            `toml:"context_length" json:"context_length"`
+	ForceStreamMode bool           `toml:"force_stream_mode" json:"force_stream_mode"`
+	Visual          bool           `toml:"visual" json:"visual"`
+	ExtraParams     map[string]any `toml:"extra_params" json:"extra_params"`
+}
+
+// Validate 检查模型配置的完整性。
+func (m *ModelInfo) Validate() error {
+	m.ModelIdentifier = strings.TrimSpace(m.ModelIdentifier)
+	if m.ModelIdentifier == "" {
+		return errors.New("配置校验失败: 模型 model_identifier 不能为空")
+	}
+	if m.Name == "" {
+		return fmt.Errorf("配置校验失败: 模型 %s 的 name 不能为空", m.ModelIdentifier)
+	}
+	if m.APIProvider == "" {
+		return fmt.Errorf("配置校验失败: 模型 %s 的 api_provider 不能为空", m.Name)
+	}
+	switch m.ModelType {
+	case "llm", "embedding", "image_embedding":
+	default:
+		return fmt.Errorf("配置校验失败: 模型 %s 的 model_type 非法: %s", m.Name, m.ModelType)
+	}
+	return nil
+}
+
+// TaskConfig 描述一个模型任务（可多模型负载均衡）。
+type TaskConfig struct {
+	ModelList         []string `toml:"model_list" json:"model_list"`
+	MaxTokens         int      `toml:"max_tokens" json:"max_tokens"`
+	Temperature       float64  `toml:"temperature" json:"temperature"`
+	SelectionStrategy string   `toml:"selection_strategy" json:"selection_strategy"`
+	HardTimeout       float64  `toml:"hard_timeout" json:"hard_timeout"`
+}
+
+// ModelTaskConfig 汇总全部任务配置。
+type ModelTaskConfig struct {
+	WebSearch      TaskConfig `toml:"web_search" json:"web_search"`
+	Replyer        TaskConfig `toml:"replyer" json:"replyer"`
+	Planner        TaskConfig `toml:"planner" json:"planner"`
+	Memory         TaskConfig `toml:"memory" json:"memory"`
+	Utils          TaskConfig `toml:"utils" json:"utils"`
+	Learner        TaskConfig `toml:"learner" json:"learner"`
+	FastModel      TaskConfig `toml:"fast_model" json:"fast_model"`
+	Emoji          TaskConfig `toml:"emoji" json:"emoji"`
+	VLM            TaskConfig `toml:"vlm" json:"vlm"`
+	Voice          TaskConfig `toml:"voice" json:"voice"`
+	Embedding      TaskConfig `toml:"embedding" json:"embedding"`
+	ImageEmbedding TaskConfig `toml:"image_embedding" json:"image_embedding"`
+}
+
+// ModelConfig 是 model_config.toml 的完整结构。
+type ModelConfig struct {
+	APIProviders    []APIProvider   `toml:"api_providers" json:"api_providers"`
+	Models          []ModelInfo     `toml:"models" json:"models"`
+	ModelTaskConfig ModelTaskConfig `toml:"model_task_config" json:"model_task_config"`
+}
+
+// Provider 按名称查找提供方。
+func (c *ModelConfig) Provider(name string) (*APIProvider, bool) {
+	for i := range c.APIProviders {
+		if c.APIProviders[i].Name == name {
+			return &c.APIProviders[i], true
+		}
+	}
+	return nil, false
+}
+
+// Model 按名称查找模型。
+func (c *ModelConfig) Model(name string) (*ModelInfo, bool) {
+	for i := range c.Models {
+		if c.Models[i].Name == name {
+			return &c.Models[i], true
+		}
+	}
+	return nil, false
+}
+
+// Task 返回指定任务配置。
+func (c *ModelConfig) Task(name string) (TaskConfig, bool) {
+	switch name {
+	case "web_search":
+		return c.ModelTaskConfig.WebSearch, true
+	case "replyer":
+		return c.ModelTaskConfig.Replyer, true
+	case "planner":
+		return c.ModelTaskConfig.Planner, true
+	case "memory":
+		return c.ModelTaskConfig.Memory, true
+	case "utils":
+		return c.ModelTaskConfig.Utils, true
+	case "learner":
+		return c.ModelTaskConfig.Learner, true
+	case "fast_model":
+		return c.ModelTaskConfig.FastModel, true
+	case "emoji":
+		return c.ModelTaskConfig.Emoji, true
+	case "vlm":
+		return c.ModelTaskConfig.VLM, true
+	case "voice":
+		return c.ModelTaskConfig.Voice, true
+	case "embedding":
+		return c.ModelTaskConfig.Embedding, true
+	case "image_embedding":
+		return c.ModelTaskConfig.ImageEmbedding, true
+	default:
+		return TaskConfig{}, false
+	}
+}
+
+// Resolve 解析任务使用的模型列表；为空时回退到 utils，再回退到任意 llm 模型。
+func (c *ModelConfig) Resolve(taskName string) []ModelInfo {
+	if task, ok := c.Task(taskName); ok && len(task.ModelList) > 0 {
+		return c.modelsByName(task.ModelList)
+	}
+	if utils, ok := c.Task("utils"); ok && len(utils.ModelList) > 0 {
+		return c.modelsByName(utils.ModelList)
+	}
+	fallback := make([]ModelInfo, 0, len(c.Models))
+	for _, m := range c.Models {
+		if m.ModelType == "llm" {
+			fallback = append(fallback, m)
+		}
+	}
+	return fallback
+}
+
+// ContextLengthForTask 返回某个任务档位所选模型的上下文窗口（token）。
+//
+// 取该档位候选模型里**最大**的窗口——压缩阈值按最宽的那个算，
+// 否则会在能力更强的模型上过早触发压缩。
+// 没有配置任何窗口时返回 0（未知 → 按消息条数触发）。
+func (c *ModelConfig) ContextLengthForTask(taskName string) int {
+	best := 0
+	for _, m := range c.Resolve(taskName) {
+		if m.ContextLength > best {
+			best = m.ContextLength
+		}
+	}
+	return best
+}
+
+// MaxOutputTokensForTask 返回某个任务档位的输出预留（token）。
+//
+// 取候选模型里**最小**的 max_tokens 作为保守预留——预留小了会高估输入窗口。
+func (c *ModelConfig) MaxOutputTokensForTask(taskName string) int {
+	smallest := 0
+	for _, m := range c.Resolve(taskName) {
+		if m.MaxTokens == nil || *m.MaxTokens <= 0 {
+			continue
+		}
+		if smallest == 0 || *m.MaxTokens < smallest {
+			smallest = *m.MaxTokens
+		}
+	}
+	return smallest
+}
+
+func (c *ModelConfig) modelsByName(names []string) []ModelInfo {
+	out := make([]ModelInfo, 0, len(names))
+	for _, name := range names {
+		if m, ok := c.Model(name); ok {
+			out = append(out, *m)
+		}
+	}
+	return out
+}
+
+// Validate 校验整个模型配置。
+func (c *ModelConfig) Validate() error {
+	if len(c.APIProviders) == 0 {
+		return errors.New("配置校验失败: model_config.api_providers 不能为空")
+	}
+	providerNames := make(map[string]struct{}, len(c.APIProviders))
+	for i := range c.APIProviders {
+		if err := c.APIProviders[i].Validate(); err != nil {
+			return err
+		}
+		providerNames[c.APIProviders[i].Name] = struct{}{}
+	}
+	modelNames := make(map[string]struct{}, len(c.Models))
+	for i := range c.Models {
+		if err := c.Models[i].Validate(); err != nil {
+			return err
+		}
+		if _, ok := providerNames[c.Models[i].APIProvider]; !ok {
+			return fmt.Errorf("配置校验失败: 模型 %s 引用了不存在的提供方 %s", c.Models[i].Name, c.Models[i].APIProvider)
+		}
+		modelNames[c.Models[i].Name] = struct{}{}
+	}
+	tasks := map[string]TaskConfig{
+		"web_search": c.ModelTaskConfig.WebSearch, "replyer": c.ModelTaskConfig.Replyer,
+		"planner": c.ModelTaskConfig.Planner, "memory": c.ModelTaskConfig.Memory,
+		"utils": c.ModelTaskConfig.Utils, "learner": c.ModelTaskConfig.Learner,
+		"fast_model": c.ModelTaskConfig.FastModel, "emoji": c.ModelTaskConfig.Emoji,
+		"vlm": c.ModelTaskConfig.VLM, "voice": c.ModelTaskConfig.Voice,
+		"embedding": c.ModelTaskConfig.Embedding, "image_embedding": c.ModelTaskConfig.ImageEmbedding,
+	}
+	names := make([]string, 0, len(tasks))
+	for k := range tasks {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, modelName := range tasks[name].ModelList {
+			if _, ok := modelNames[modelName]; !ok {
+				return fmt.Errorf("配置校验失败: 任务 %s 引用了不存在的模型 %s", name, modelName)
+			}
+		}
+	}
+	return nil
+}
+
+// loadModelConfig 读取模型配置；缺失时写入默认模板。
+func loadModelConfig(path string) (*ModelConfig, error) {
+	if _, err := os.Stat(path); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("检查模型配置文件失败: %w", err)
+		}
+		cfg := DefaultModelConfig()
+		if err := writeTOML(path, cfg); err != nil {
+			return nil, err
+		}
+		return cfg, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取模型配置文件失败: %w", err)
+	}
+	cfg := DefaultModelConfig()
+	if err := toml.Unmarshal(data, cfg); err != nil {
+		return nil, fmt.Errorf("解析模型配置文件 %s 失败: %w", path, err)
+	}
+	applyModelDefaults(cfg)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// applyModelDefaults 为缺省字段补齐默认值。
+func applyModelDefaults(cfg *ModelConfig) {
+	for i := range cfg.APIProviders {
+		p := &cfg.APIProviders[i]
+		if p.ClientType == "" {
+			p.ClientType = "openai"
+		}
+		if p.AuthType == "" {
+			p.AuthType = AuthBearer
+		}
+		if p.AuthHeaderName == "" {
+			p.AuthHeaderName = "Authorization"
+		}
+		if p.AuthHeaderPrefix == "" {
+			p.AuthHeaderPrefix = "Bearer"
+		}
+		if p.AuthQueryName == "" {
+			p.AuthQueryName = "api_key"
+		}
+		if p.ModelListEndpoint == "" {
+			p.ModelListEndpoint = "/models"
+		}
+		if p.ReasoningParseMode == "" {
+			p.ReasoningParseMode = ReasoningAuto
+		}
+		if p.ToolArgumentParseMode == "" {
+			p.ToolArgumentParseMode = ToolArgAuto
+		}
+		if p.Timeout <= 0 {
+			p.Timeout = 120
+		}
+		if p.RetryInterval <= 0 {
+			p.RetryInterval = 4
+		}
+		if p.DefaultHeaders == nil {
+			p.DefaultHeaders = map[string]string{}
+		}
+		if p.DefaultQuery == nil {
+			p.DefaultQuery = map[string]string{}
+		}
+	}
+	for i := range cfg.Models {
+		m := &cfg.Models[i]
+		if m.ModelType == "" {
+			m.ModelType = "llm"
+		}
+		if m.ExtraParams == nil {
+			m.ExtraParams = map[string]any{}
+		}
+	}
+	tasks := []*TaskConfig{
+		&cfg.ModelTaskConfig.WebSearch, &cfg.ModelTaskConfig.Replyer, &cfg.ModelTaskConfig.Planner,
+		&cfg.ModelTaskConfig.Memory, &cfg.ModelTaskConfig.Utils, &cfg.ModelTaskConfig.Learner,
+		&cfg.ModelTaskConfig.FastModel, &cfg.ModelTaskConfig.Emoji, &cfg.ModelTaskConfig.VLM,
+		&cfg.ModelTaskConfig.Voice, &cfg.ModelTaskConfig.Embedding, &cfg.ModelTaskConfig.ImageEmbedding,
+	}
+	for _, t := range tasks {
+		if t.SelectionStrategy == "" {
+			t.SelectionStrategy = "balance"
+		}
+		if t.MaxTokens <= 0 {
+			t.MaxTokens = 8192
+		}
+		if t.HardTimeout <= 0 {
+			t.HardTimeout = 240
+		}
+	}
+}

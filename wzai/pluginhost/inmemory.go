@@ -1,0 +1,29 @@
+package pluginhost
+
+import (
+	"encoding/json"
+)
+
+// InMemoryPlugin is a test-double that satisfies the external-plugin ABI
+// without loading a native library. Used by tests and by the example bot
+// when built without CGO.
+type InMemoryPlugin struct {
+	info PluginInfo
+	// Handle is called for each plugin->host or host->plugin call.
+	Handle func(method string, payload json.RawMessage) (json.RawMessage, error)
+}
+
+// NewInMemory returns a Handle whose callPlugin delegates to the InMemoryPlugin.
+// It lets us exercise the full JSON-RPC round-trip (register/setup/dispatch)
+// without a native compiler on the host.
+func NewInMemory(imp *InMemoryPlugin) *Handle {
+	h := &Handle{info: imp.info}
+	h.callPluginFn = func(method, payload string) (string, error) {
+		res, err := imp.Handle(method, json.RawMessage(payload))
+		if err != nil {
+			return "", err
+		}
+		return string(res), nil
+	}
+	return h
+}

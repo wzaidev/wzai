@@ -1,0 +1,121 @@
+[[api_providers]]
+name = 'DeepSeek'
+base_url = 'https://api.deepseek.com'
+api_key = 'your-api-key'
+client_type = 'openai'
+auth_type = 'bearer'
+auth_header_name = 'Authorization'
+auth_header_prefix = 'Bearer'
+auth_query_name = 'api_key'
+organization = ''
+project = ''
+model_list_endpoint = '/models'
+reasoning_parse_mode = 'auto'
+tool_argument_parse_mode = 'auto'
+max_retry = 3
+timeout = 120
+retry_interval = 4
+
+[api_providers.default_headers]
+
+[api_providers.default_query]
+
+[[models]]
+model_type = 'llm'
+model_identifier = 'deepseek-chat'
+name = 'deepseek-chat'
+api_provider = 'DeepSeek'
+price_in = 0.0
+cache_price_in = 0.0
+price_out = 0.0
+price_periods = []
+send_temperature = true
+force_stream_mode = false
+visual = false
+
+[models.extra_params]
+
+[model_task_config]
+[model_task_config.web_search]
+model_list = []
+max_tokens = 8192
+temperature = 0.3
+selection_strategy = 'balance'
+hard_timeout = 60.0
+
+[model_task_config.replyer]
+model_list = ['deepseek-chat']
+max_tokens = 8192
+temperature = 1.0
+selection_strategy = 'balance'
+hard_timeout = 240.0
+
+[model_task_config.planner]
+model_list = ['deepseek-chat']
+max_tokens = 16384
+temperature = 0.7
+selection_strategy = 'balance'
+hard_timeout = 180.0
+
+[model_task_config.memory]
+model_list = []
+max_tokens = 8192
+temperature = 0.3
+selection_strategy = 'balance'
+hard_timeout = 240.0
+
+[model_task_config.utils]
+model_list = ['deepseek-chat']
+max_tokens = 8192
+temperature = 0.5
+selection_strategy = 'balance'
+hard_timeout = 120.0
+
+[model_task_config.learner]
+model_list = []
+max_tokens = 8192
+temperature = 0.7
+selection_strategy = 'balance'
+hard_timeout = 120.0
+
+[model_task_config.fast_model]
+model_list = []
+max_tokens = 8192
+temperature = 0.3
+selection_strategy = 'balance'
+hard_timeout = 120.0
+
+[model_task_config.emoji]
+model_list = []
+max_tokens = 8192
+temperature = 0.7
+selection_strategy = 'balance'
+hard_timeout = 120.0
+
+[model_task_config.vlm]
+model_list = []
+max_tokens = 8192
+temperature = 0.7
+selection_strategy = 'balance'
+hard_timeout = 240.0
+
+[model_task_config.voice]
+model_list = []
+max_tokens = 8192
+temperature = 0.7
+selection_strategy = 'balance'
+hard_timeout = 120.0
+
+[model_task_config.embedding]
+model_list = []
+max_tokens = 4096
+temperature = 0.0
+selection_strategy = 'balance'
+hard_timeout = 60.0
+
+[model_task_config.image_embedding]
+model_list = []
+max_tokens = 4096
+temperature = 0.0
+selection_strategy = 'balance'
+hard_timeout = 60.0

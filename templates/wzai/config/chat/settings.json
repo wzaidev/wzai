@@ -1,0 +1,56 @@
+{
+  "aiRequestLimits": {
+    "groupRpm": 6,
+    "userRpm": 3,
+    "windowMs": 60000
+  },
+  "allowedExternalSkills": [],
+  "audio": {
+    "enabled": true
+  },
+  "audioUsageConstraintStrength": "medium",
+  "blacklistGroups": [],
+  "cooldownAfterReplyMs": 20000,
+  "debug": false,
+  "dynamicDelay": {
+    "baseDelayMs": 30000,
+    "enabled": true,
+    "interactionWindowMs": 60000,
+    "maxDelayMs": 300000
+  },
+  "emojiUsageConstraintStrength": "medium",
+  "enableExternalSkills": true,
+  "enableMarkdownScreenshot": false,
+  "enableTypingDelay": true,
+  "groupStructuredHistoryTtlMs": 600000,
+  "markdownUsageConstraintStrength": "medium",
+  "maxSessions": 100,
+  "mediaAnalysisBlacklistUsers": [],
+  "nicknames": [],
+  "outputLengthConstraintStrength": "medium",
+  "searxng": {
+    "baseUrl": "",
+    "defaultLimit": 5,
+    "enabled": false,
+    "maxLimit": 8,
+    "maxSearchCount": 4,
+    "timeoutMs": 8000
+  },
+  "stream": true,
+  "toolCallConstraintStrength": "medium",
+  "typingDelayMaxTotalMs": 10000,
+  "webReader": {
+    "allowedContentTypes": [
+      "text/html",
+      "application/xhtml+xml",
+      "text/plain"
+    ],
+    "browserTimeoutMs": 15000,
+    "enabled": true,
+    "maxExtractedChars": 12000,
+    "maxHtmlBytes": 1500000,
+    "timeoutMs": 10000,
+    "useWorkingModel": true
+  },
+  "whitelistGroups": []
+}

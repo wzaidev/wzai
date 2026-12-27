@@ -1,0 +1,59 @@
+# 依赖与构建产物
+node_modules/
+frontend/node_modules/
+frontend/**/node_modules/
+frontend/**/.turbo/
+frontend/**/dist/
+frontend/.turbo/
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+cli/node_modules/
+bin/
+wzai/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# 本地部署、运行数据与日志
+.wzai/
+/config/
+/data/
+/logs/
+/temp/
+/wzai/data/
+/wzai/logs/
+/wzai/temp/
+/wzai/bin/
+/wzai/human/data/
+/wzai/human/logs/
+/wzai/.mimosa/
+/human/
+**/data/*.db
+**/data/*.db-shm
+**/data/*.db-wal
+**/data/a-memorix/
+*.log
+
+# 本地上游参考源码与内部移植笔记（不进入公开仓库）
+/reference/
+_*_reference.txt
+
+# 环境变量与私密文件
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+history/

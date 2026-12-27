@@ -1,0 +1,47 @@
+prefix: "."
+owners:
+  - 123456789
+admins: []
+plugins:
+  - system
+  - help
+  - human
+plugins_dir: plugins
+external_dir: plugins_ext
+log_level: info
+# 人性化 agent 内核（human 插件 = 原 chat 拟人化外壳 + aperson agent 内核，整体并入本仓库）。
+# plugin_configs:
+#   human:
+#     enabled: true
+#     instance_dir: human        # agent 实例目录（首次启动自动生成 config/）
+#     resource_dir: ""           # prompts/locales（默认进程工作目录）
+#     disable_webui: false       # agent WebUI 默认 :8010
+#     ignore_self: true
+#     fetch_images: true
+#     nicknames: ["小助手"]      # 触发词
+#     dynamic_delay_enabled: true
+# dedup drops the same message seen through several adapters/accounts.
+dedup: true
+adapters:
+  stdin: {}
+  # onebotv11:
+  #   instances:
+  #     # forward: wzai dials the OneBot implementation (NapCat / Lagrange ...)
+  #     - name: napcat
+  #       protocol: ws
+  #       host: 127.0.0.1
+  #       port: 3001
+  #       token: ""
+  #       reconnect: true
+  #     # reverse: the OneBot implementation dials wzai
+  #     - name: lagrange
+  #       protocol: ws-reverse
+  #       host: 0.0.0.0
+  #       port: 3002
+  #       path: /onebot
+  #       token: ""
+external:
+  echo:
+    enabled: true
+    priority: 200
+    config: {}

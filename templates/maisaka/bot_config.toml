@@ -1,0 +1,397 @@
+[bot]
+platform = ''
+qq_account = ''
+platforms = []
+nickname = '麦麦'
+alias_names = []
+
+[personality]
+profiles = []
+selected_profile = ''
+personality = '是个女大学生，正值青春，性格开朗活泼。一般不主动发起话题，但聊天时会有一定姿态。表现出明显的人类特质，会从情感的角度思考问题，态度比较日常。'
+behavior_style = '话多，但不会一直说。偶尔会用一些网络用语，语气轻松自然。'
+reply_style = '短句为主，偶尔使用表情包或颜文字，避免长篇大论和 markdown 排版。'
+multiple_reply_style = []
+multiple_probability = 0.0
+
+[chat]
+enable_reply_at = true
+max_context_size = 30
+max_private_context_size = 20
+context_compaction_summary_max_chars = 2000
+
+[chat.reply_timing]
+message_debounce_mode = 'natural'
+private_message_debounce_mode = 'natural'
+planner_message_steering = false
+talk_value = 1.0
+private_reply_paused = false
+private_reply_pause_rules = []
+mentioned_bot_reply = true
+inevitable_at_reply = true
+no_action_backoff_base_seconds = 30.0
+no_action_backoff_cap_seconds = 300.0
+no_action_backoff_start_count = 2
+no_action_backoff_bypass_pending_count = 3
+enable_talk_value_rules = false
+talk_value_rules = []
+
+[chat.reply_style]
+group_quote_frequency = 'occasionally'
+private_quote_frequency = 'occasionally'
+group_chat_prompt = '你在群聊中，注意接话时机，不要抢话，也不要一直沉默。'
+private_chat_prompts = '你在和对方私聊，回答可以更放松一些。'
+chat_prompts = []
+
+[message_receive]
+ban_words = []
+ban_msgs_regex = []
+
+[visual]
+image_quality = 'normal'
+max_image_num = 3
+wait_image_recognize_max_time = 10.0
+handle_oversized_images = true
+max_image_size_mb = 10.0
+oversized_image_handle_method = 'compress'
+
+[visual.image_cache_cleanup]
+enabled = true
+check_interval_hours = 24.0
+image_file_retention_days = 30
+no_file_result_retention_days = 7
+
+[emoji]
+use_new_send_logic = true
+emoji_send_num = 1
+max_reg_num = 1000
+do_replace = true
+check_interval = 60
+steal_emoji = true
+max_emoji_size_mb = 5.0
+content_filtration = true
+
+[emoji.cache_cleanup]
+enabled = true
+check_interval_hours = 24.0
+emoji_file_retention_days = 60
+no_file_record_retention_days = 30
+
+[expression]
+expression_checked_only = false
+expression_self_reflect = true
+use_vector_expression = true
+expression_vector_index_path = 'data/expression_vector'
+expression_vector_candidate_pool_size = 50
+max_expression_learner = 5
+learning_list = []
+expression_groups = []
+learning_blacklist = []
+
+[jargon]
+learning_list = []
+jargon_groups = []
+learning_blacklist = []
+
+[a_memorix]
+global_memory_sharing_enabled = true
+
+[a_memorix.plugin]
+enabled = true
+
+[a_memorix.storage]
+data_dir = 'data/a-memorix'
+
+[a_memorix.embedding]
+model_name = ''
+dimension = 1024
+batch_size = 16
+max_concurrent = 4
+enable_cache = true
+quantization_type = 'int8'
+
+[a_memorix.retrieval]
+top_k_paragraphs = 10
+top_k_relations = 10
+top_k_final = 8
+alpha = 0.5
+enable_ppr = true
+ppr_alpha = 0.85
+enable_parallel = true
+
+[a_memorix.threshold]
+min_threshold = 0.2
+max_threshold = 0.9
+percentile = 60
+min_results = 1
+
+[a_memorix.filter]
+enabled = false
+mode = 'blacklist'
+chats = []
+
+[a_memorix.advanced]
+enable_auto_save = true
+auto_save_interval_minutes = 10
+debug = false
+
+[voice]
+enable_asr = false
+
+[response_post_process]
+enable_response_post_process = true
+typing_speed = 0.3
+
+[chinese_typo]
+enable = false
+enable_correction_quote = false
+correction_quote_probability = 0.0
+error_rate = 0.007
+min_freq = 0
+tone_error_rate = 0.001
+word_replace_rate = 0.003
+
+[response_splitter]
+mode = 'rule'
+enable = true
+max_length = 60
+max_sentence_num = 5
+max_split_num = 4
+enable_kaomoji_protection = true
+enable_overflow_return_all = true
+
+[keyword_reaction]
+keyword_rules = []
+regex_rules = []
+
+[log]
+date_style = '%Y-%m-%d %H:%M:%S'
+log_level_style = 'compact'
+color_text = 'title'
+log_level = 'INFO'
+console_log_level = 'INFO'
+file_log_level = 'DEBUG'
+log_file_max_bytes = 5242880
+max_log_files = 30
+log_cleanup_days = 3
+llm_request_snapshot_limit = 100
+maisaka_prompt_preview_limit = 100
+memory_diagnostics_enabled = true
+memory_diagnostics_deep_enabled = false
+memory_diagnostics_interval_seconds = 60.0
+event_loop_watchdog_enabled = true
+event_loop_watchdog_warn_seconds = 2.0
+suppress_libraries = []
+
+[log.library_log_levels]
+PIL = 'WARNING'
+
+[telemetry]
+enable = false
+
+[debug]
+replyer_retro_prompt = false
+enable_console_input = true
+show_maisaka_thinking = false
+save_maisaka_reasoning = false
+record_tool_structured_content = false
+enable_llm_cache_stats = false
+force_plugin_compatibility = false
+
+[maim_message]
+enabled = true
+ws_server_host = '0.0.0.0'
+ws_server_port = 8000
+auth_token = []
+enable_api_server = false
+api_server_host = '0.0.0.0'
+api_server_port = 8001
+api_server_use_wss = false
+api_server_cert_file = ''
+api_server_key_file = ''
+api_server_allowed_api_keys = []
+
+[webui]
+enabled = true
+mode = 'production'
+webui_style = 0
+anti_crawler_mode = 'false'
+allowed_ips = '127.0.0.1'
+trusted_proxies = '127.0.0.1'
+trust_xff = false
+secure_cookie = false
+enforce_public_outbound_url = false
+
+[mcp]
+enable = false
+servers = []
+
+[mcp.client]
+client_name = 'wzai'
+client_version = '1.0.0'
+
+[mcp.client.roots]
+enable = false
+items = []
+
+[mcp.client.sampling]
+enable = false
+task_name = 'utils'
+tool_support = false
+
+[mcp.client.elicitation]
+enable = false
+allow_form = true
+allow_url = true
+
+[plugin]
+permission = []
+silent_permission_denied = false
+disabled_commands = []
+
+[plugin.command_permissions]
+
+[plugin_runtime]
+enabled = true
+health_check_interval_sec = 30.0
+max_restart_attempts = 3
+runner_spawn_timeout_sec = 30.0
+hook_blocking_timeout_sec = 10.0
+ipc_socket_path = ''
+
+[plugin_runtime.render]
+enabled = false
+browser_ws_endpoint = ''
+executable_path = ''
+browser_install_root = ''
+headless = true
+launch_args = []
+concurrency_limit = 2
+startup_timeout_sec = 60.0
+render_timeout_sec = 60.0
+auto_download_chromium = false
+download_connection_timeout_sec = 0.0
+restart_after_render_count = 50
+
+[experimental]
+passive_replyer = false
+focus_mode = false
+focus_on_private = false
+focus_chat_whitelist = []
+focus_groups = []
+
+[experimental.group_attention_drift]
+enabled = true
+drift_level = 'active'
+anchor_policy = 'balanced'
+reaction_style = 'natural'
+
+[experimental.private_attention_drift]
+enabled = true
+drift_level = 'subtle'
+anchor_policy = 'balanced'
+reaction_style = 'natural'
+
+[capabilities]
+files = true
+tool_result_condense = true
+tool_result_condense_threshold = 4000
+planner_subagent = true
+advanced_sub_agent = false
+# 可选：为普通派活 subagent 启用 Git worktree 隔离（默认关闭）。
+# 主工作区不自动合并；提交留在专用分支，未提交改动生成补丁。
+subagent_worktree_isolation = false
+
+# 工具面配置。
+[tools]
+# deferred 检索默认配置：enabled=auto、search_default_limit=5、max_search_limit=25、
+# listing=auto、listing_max_tokens=4000。需要覆盖时取消注释子表。
+# [tools.tool_search]
+# enabled = 'auto'                 # auto/on/off；off 关闭整个 deferred 面
+# search_default_limit = 5
+# max_search_limit = 25
+# listing = 'auto'                 # auto/on/off；off 不嵌入工具目录
+# listing_max_tokens = 4000
+# threshold_pct = 5                # context_length 中用于目录嵌入的最大百分比
+#
+# 显式 deferred 名单（需要时取消注释）：
+# - 不写 defer = 内置默认（view_forward_message + MCP/插件默认可延迟）；
+# - defer = [] = 整体替换内置默认（内置项不再进目录；MCP/插件仍默认可延迟）；
+# - defer = ['wait'] = 把指定核心/内置工具移出 prompt，改走 tool_search/tool_call。
+# tool_search/tool_call 本身是桥接工具，不能写进名单。
+
+[agent]
+enabled = false
+allow_users = []
+allow_groups = []
+session_scope = 'per_chat'
+max_chat_sessions = 8
+max_concurrent_turns = 1
+planner_enabled = false
+planner_sessions = []
+connection = 'dsh'
+desktop_manifest = ''
+acp_command = 'dsh'
+acp_args = []
+acp_cwd = ''
+acp_remote_cwd = ''
+mcp_port = 0
+acp_model = ''
+acp_timeout = 60.0
+acp_turn_timeout = 600.0
+acp_idle_timeout = 0.0
+acp_approval_timeout = 1800.0
+acp_permission_policy = 'full_access'
+
+[agent.acp_env]
+
+[computer]
+enabled = false
+work_dir = 'data/computer'
+shell = 'powershell'
+timeout_seconds = 60.0
+save_state = true
+# 可选命令入口白名单，默认 [] 不增加限制；修改后重启生效。
+# 非空时只接受单命令，拒绝 shell 串联/重定向/命令替换；cmd/powershell 嵌套命令也递归检查。
+# Python -c、Node -e/--eval/-p、Perl/Ruby/Lua/Rscript -e、PHP -r、expect -c、awk/gawk 位置程序或 -e、
+# osascript -e 的内联源码不可安全审查，将拒绝；awk -f 与脚本文件仍可用。
+# 示例：allowlist = ['cmd', 'powershell', 'echo']
+allowlist = []
+
+[approval]
+mode = 'ask'
+breaker_threshold = 3
+breaker_cooldown_seconds = 300
+auto_approve_safe = true
+ask_wait_seconds = 30
+
+[approval.smart]
+enabled = false
+task_name = 'utils'
+
+# 工具权限级别覆盖（键是 authz 判定键；MCP 工具用完整名 server__tool）。
+# 可选值：open / operator / admin。热重载生效；删除键后回落到内置级别。
+# 示例：
+# [security.tool_levels]
+# "server__reply" = 'operator'
+# "note_add" = 'admin'
+[security]
+[security.tool_levels]
+
+[desktop_pet]
+enabled = false
+skin = 'default'
+always_on_top = true
+width = 320
+height = 480
+opacity = 1.0
+
+[http]
+host = '0.0.0.0'
+port = 8010
+
+[files]
+enabled = true
+storage_dir = 'data/files'
+max_upload_mb = 50
+retention_hours = 72
