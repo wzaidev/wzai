@@ -3,7 +3,8 @@
 ## 先运行诊断
 
 ```bash
-node cli/bin/wzai.mjs doctor
+wzai doctor
+# 源码仓库：node cli/bin/wzai.mjs doctor
 ```
 
 它会列出环境、配置文件、资源目录、二进制和端口问题，并区分「阻塞错误」与「警告」。
@@ -17,9 +18,9 @@ node cli/bin/wzai.mjs doctor
 说明当前目录和 `.wzai/` 下都没有配置。执行：
 
 ```bash
-node cli/bin/wzai.mjs init
+wzai init
 # 或直接使用预置参数
-node cli/bin/wzai.mjs init --yes --provider deepseek --api-key sk-xxx
+wzai init --yes --provider deepseek --api-key sk-xxx
 ```
 
 ## 模型不回复 / 报 401、模型不存在
@@ -44,7 +45,7 @@ ollama pull qwen2.5:7b
 修改方式：
 
 ```bash
-node cli/bin/wzai.mjs init --force --human-port 8011 --bot-port 8081
+wzai init --force --human-port 8011 --bot-port 8081
 ```
 
 或直接编辑 `wzai.yaml` 的 `plugin_configs.webui.addr` 与 `human/config/bot_config.toml` 的 `[http] port`。
@@ -67,8 +68,8 @@ owners:
 
 ## 命令 `go` 找不到 / 编译失败
 
-- 从源码启动需要 Go 1.26+，并确保 `go` 在 PATH 中；
-- 仅使用 GitHub Releases 发布包时无需 Go；
+- 从源码启动或运行 `wzai build` 需要 Go 1.26+，并确保 `go` 在 PATH 中；
+- 使用 npm 安装的 `wzai` 或 GitHub Releases 发布包时无需 Go（npm 版首次启动会自动下载预编译运行时）；
 - 网络受限时可设置 Go 代理：
 
   ```bash
@@ -92,5 +93,11 @@ npm run build
 
 ```bash
 # 示例：自定义部署目录
-node cli/bin/wzai.mjs init --force --dir ./my-wzai
+wzai init --force --dir ./my-wzai
 ```
+
+## npm 安装版首次启动下载运行时失败
+
+- 检查网络能否访问 `https://github.com/wzaidev/wzai/releases`（必要时配置代理）；
+- 也可手动下载对应平台压缩包并解压后运行包内的 `node cli/bin/wzai.mjs start`；
+- 运行时缓存目录为 `~/.wzai/runtime/`，删除后可重新下载。

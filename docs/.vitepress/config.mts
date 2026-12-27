@@ -22,9 +22,9 @@ export default defineConfig({
       {
         text: '链接',
         items: [
-          { text: 'GitHub 仓库', link: 'https://github.com/wzaidev/wzai-next' },
-          { text: '问题反馈', link: 'https://github.com/wzaidev/wzai-next/issues' },
-          { text: '发布版本', link: 'https://github.com/wzaidev/wzai-next/releases' },
+          { text: 'GitHub 仓库', link: 'https://github.com/wzaidev/wzai' },
+          { text: '问题反馈', link: 'https://github.com/wzaidev/wzai/issues' },
+          { text: '发布版本', link: 'https://github.com/wzaidev/wzai/releases' },
         ],
       },
     ],
@@ -54,10 +54,10 @@ export default defineConfig({
         ],
       },
     ],
-    socialLinks: [{ icon: 'github', link: 'https://github.com/wzaidev/wzai-next' }],
+    socialLinks: [{ icon: 'github', link: 'https://github.com/wzaidev/wzai' }],
     footer: {
-      message: 'Released under the MIT License.',
-      copyright: 'Copyright © 2026 yeqiu6080',
+      message: 'Source-Available License · MIT + No Capture License (MITNC-1.1)',
+      copyright: 'Copyright © 2026 The Shop',
     },
     search: {
       provider: 'local',
@@ -73,7 +73,7 @@ export default defineConfig({
       },
     },
     editLink: {
-      pattern: 'https://github.com/wzaidev/wzai-next/edit/main/docs/:path',
+      pattern: 'https://github.com/wzaidev/wzai/edit/main/docs/:path',
       text: '在 GitHub 上编辑此页',
     },
     outline: { level: [2, 3], label: '本页目录' },

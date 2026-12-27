@@ -9,10 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wzaidev/wzai-next/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wzaidev/wzai-next/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="https://github.com/wzaidev/wzai-next/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wzaidev/wzai-next?include_prereleases" /></a>
-  <a href="https://wzaidev.github.io/wzai-next/"><img alt="Docs" src="https://img.shields.io/badge/docs-VitePress-0284c7" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e" /></a>
+  <a href="https://github.com/wzaidev/wzai/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wzaidev/wzai/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="https://github.com/wzaidev/wzai/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wzaidev/wzai?include_prereleases" /></a>
+  <a href="https://www.npmjs.com/package/wzai"><img alt="npm" src="https://img.shields.io/npm/v/wzai?color=cb3837&label=npm%20wzai" /></a>
+  <a href="https://wzaidev.github.io/wzai/"><img alt="Docs" src="https://img.shields.io/badge/docs-VitePress-0284c7" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MITNC--1.1%20(Source--Available)-22c55e" /></a>
 </p>
 
 ---
@@ -21,16 +22,24 @@
 
 以前你需要同时弄懂 `wzai.yaml`、`config/chat/*.json`、`human/config/bot_config.toml`、`model_config.toml`、Go 编译、资源目录和多个启动命令。
 
-现在只需要 **一个 CLI + 一个开箱向导**：
+现在只需要 **一个 CLI（npm 包名 `wzai`）+ 一个开箱向导**：
 
 ```bash
-npm run wzai -- init   # 回答几个问题，自动生成 .wzai/ 全部配置
-npm start              # 自动编译并按需启动（完整模式 / 核心模式）
+npm install -g wzai    # 或免安装使用 npx wzai ...
+wzai init              # 回答几个问题，自动生成 .wzai/ 全部配置
+wzai start             # 按需下载预编译运行时并启动（完整模式 / 核心模式）
 ```
 
-> 只需要 Node.js 18+。从源码启动首次会自动调用 Go 1.26+ 编译；GitHub Releases 发布包已自带各平台预编译二进制，无需安装 Go。
+从源码仓库启动时等价命令为：
 
-完整文档：**https://wzaidev.github.io/wzai-next/**
+```bash
+npm run wzai -- init
+npm start
+```
+
+> 只需要 Node.js 18+。npm 安装版首次 `start` 会自动从 GitHub Releases 下载对应版本的预编译运行时，无需安装 Go；源码仓库启动首次会自动调用 Go 1.26+ 编译；GitHub Releases 发布包已自带各平台预编译二进制。
+
+完整文档：**https://wzaidev.github.io/wzai/**
 
 ## 功能特性
 
@@ -43,11 +52,25 @@ npm start              # 自动编译并按需启动（完整模式 / 核心模�
 
 ## 五分钟开始
 
-### 1. 交互式向导（推荐）
+### 0. npm 安装（最快，无需克隆仓库和 Go）
 
 ```bash
-git clone https://github.com/wzaidev/wzai-next.git
-cd wzai-next
+npm install -g wzai
+# 或者不全局安装：
+# npx wzai init
+# npx wzai start
+
+wzai init
+wzai start
+```
+
+`wzai` 首次启动会从 GitHub Releases 下载当前版本的预编译运行时到 `~/.wzai/runtime/`（支持 Windows / Linux / macOS 的 amd64 / arm64）。
+
+### 1. 交互式向导（从源码）
+
+```bash
+git clone https://github.com/wzaidev/wzai.git
+cd wzai
 
 npm run wzai -- init
 npm start
@@ -63,48 +86,48 @@ npm start
 ### 2. 非交互一行初始化
 
 ```bash
-# DeepSeek + 控制台模式
-node cli/bin/wzai.mjs init --yes \
+# 安装 npm 包后（源码仓库把 wzai 换成 node cli/bin/wzai.mjs）
+wzai init --yes \
   --provider deepseek --api-key sk-你的Key --model deepseek-chat \
   --adapter stdin --nickname 小助手
 
-node cli/bin/wzai.mjs start
+wzai start
 ```
 
 其他示例：
 
 ```bash
 # 本地 Ollama（无需 API Key）
-node cli/bin/wzai.mjs init --yes --provider ollama --model qwen2.5:7b
+wzai init --yes --provider ollama --model qwen2.5:7b
 
 # OneBot v11 正向 WS（NapCat / Lagrange）
-node cli/bin/wzai.mjs init --yes --provider deepseek --api-key sk-xxx \
+wzai init --yes --provider deepseek --api-key sk-xxx \
   --adapter onebot11-ws --owner 123456789 --ws-host 127.0.0.1 --ws-port 3001
 
 # 仅 Maisaka 核心
-node cli/bin/wzai.mjs init --yes --mode core --provider deepseek --api-key sk-xxx
+wzai init --yes --mode core --provider deepseek --api-key sk-xxx
 ```
 
 ### 3. 检查与修改配置
 
 ```bash
-node cli/bin/wzai.mjs doctor          # 检查 Node/Go、配置文件、资源目录、端口
-node cli/bin/wzai.mjs config show     # 查看配置摘要（API Key 脱敏）
-node cli/bin/wzai.mjs config validate # 校验配置
-node cli/bin/wzai.mjs config edit     # 用编辑器打开 model_config.toml
-node cli/bin/wzai.mjs config wizard   # 重新运行向导
+wzai doctor          # 检查 Node/Go、配置文件、资源目录、端口
+wzai config show     # 查看配置摘要（API Key 脱敏）
+wzai config validate # 校验配置
+wzai config edit     # 用编辑器打开 model_config.toml
+wzai config wizard   # 重新运行向导
 ```
 
-### 4. 发布包（无需 Go）
+### 4. 发布包（无需 Go 与 npm 全局安装）
 
-从 [Releases](https://github.com/wzaidev/wzai-next/releases) 下载对应平台压缩包并解压后：
+从 [Releases](https://github.com/wzaidev/wzai/releases) 下载对应平台压缩包并解压后：
 
 ```bash
 node cli/bin/wzai.mjs init --yes --provider deepseek --api-key sk-xxx
 node cli/bin/wzai.mjs start
 ```
 
-发布包内含 `bin/wzai-bot(.exe)`、`bin/maisaka(.exe)`、`resources/`（prompts / locales）、`templates/` 与 `cli/`。
+发布包内含 `bin/wzai-bot(.exe)`、`bin/maisaka(.exe)`、`resources/`（prompts / locales）、`templates/` 与 `cli/`。也可以从源码直接执行 `node cli/bin/wzai.mjs ...` 或 `npm run wzai -- ...`。
 
 ## CLI 命令速览
 
@@ -118,7 +141,7 @@ node cli/bin/wzai.mjs start
 | `wzai docs [dev\|build\|preview]` | VitePress 文档开发 / 构建 / 预览 |
 | `wzai version \| help` | 版本与帮助 |
 
-也可用根目录 npm 脚本：`npm run wzai -- <命令>`、`npm start`、`npm run doctor`、`npm run cli:test`、`npm run docs:dev`、`npm run docs:build`、`npm run verify`。
+npm 安装用户可直接运行 `wzai <命令>` 或 `npx wzai <命令>`（包名 `wzai`，零运行时依赖）；源码仓库也可用根目录 npm 脚本：`npm run wzai -- <命令>`、`npm start`、`npm run doctor`、`npm run cli:test`、`npm run docs:dev`、`npm run docs:build`、`npm run verify`。
 
 ## 部署目录结构
 
@@ -202,7 +225,7 @@ git push origin v1.0.0
 
 ## 文档
 
-- 在线文档：https://wzaidev.github.io/wzai-next/
+- 在线文档：https://wzaidev.github.io/wzai/
 - 快速开始：`docs/guide/quick-start.md`
 - 配置指南：`docs/guide/configuration.md`
 - CLI 参考：`docs/cli.md`
@@ -217,4 +240,8 @@ git push origin v1.0.0
 
 ## License
 
-[MIT](LICENSE) © 2026 yeqiu6080
+[MIT + No Capture License (MITNC-1.1)](LICENSE) — **Source-Available License (Not OSI Open Source)**
+
+`SPDX-License-Identifier: LicenseRef-MITNC-1.1` · Copyright © 2026 The Shop
+
+本项目基于 MIT 许可，并附加 Claude-GPL 条件与 No Capture License (MITNC-1.1) 条款；完整条款以 [LICENSE](LICENSE) 为准。使用、分发或训练前请阅读其中的 Excluded Party / Excluded Uses 等限制。第三方组件（如 `frontend/` 下的 Vben Admin）保留其各自原始许可。

@@ -10,7 +10,7 @@
 - 可选：pnpm（WebUI 前端构建）
 
 ```bash
-git clone https://github.com/wzaidev/wzai-next.git
+git clone https://github.com/wzaidev/wzai.git
 cd wzai-next
 node cli/bin/wzai.mjs doctor
 ```
@@ -79,9 +79,22 @@ node cli/bin/wzai.mjs doctor
 
 ## 发布（维护者）
 
+1. 更新 `cli/package.json` 与 `cli/src/constants.mjs` 中的版本号（必须与 tag 去掉 `v` 后一致，例如 tag `v1.0.1` 对应 `1.0.1`），并更新 `CHANGELOG.md`；
+2. 在仓库 Secrets 中配置 `NPM_TOKEN`（npm 账号的 Automation 或 Granular Access Token，具有 `wzai` 包发布权限）；
+3. 打标签并推送：
+
 ```bash
 git tag v1.0.1
 git push origin v1.0.1
 ```
 
-Release 工作流会自动构建各平台发布包、生成基于 tag 间提交的发布说明并创建 GitHub Release。
+Release 工作流会自动校验版本、构建各平台发布包、生成基于 tag 间提交的发布说明并创建 GitHub Release，同时将 npm 包 `wzai` 发布到 npmjs（若该版本已存在则跳过）。
+
+本地手动发布 npm 包：
+
+```bash
+cd cli
+npm login
+npm pack --dry-run   # 检查包内容
+npm publish --access public
+```

@@ -16,7 +16,7 @@ hero:
       link: /cli
     - theme: alt
       text: GitHub 仓库
-      link: https://github.com/wzaidev/wzai-next
+      link: https://github.com/wzaidev/wzai
 features:
   - icon: 🧭
     title: 开箱即用向导
@@ -42,30 +42,36 @@ features:
 
 ::: code-group
 
-```bash [交互向导（推荐）]
-# 在仓库根目录执行：向导会询问几个问题并生成 .wzai/
-npm run wzai -- init
+```bash [npm 安装（推荐）]
+# npm 包名：wzai，零运行时依赖
+npm install -g wzai
 
-# 启动（首次会自动编译 Go 二进制）
-npm start
+# 交互向导：生成 .wzai/ 全部配置
+wzai init
+
+# 启动（首次自动下载对应版本的预编译运行时，无需 Go）
+wzai start
 ```
 
 ```bash [非交互一行初始化]
-node cli/bin/wzai.mjs init --yes \
+wzai init --yes \
   --provider deepseek --api-key sk-你的Key \
   --adapter stdin --nickname 小助手
 
-node cli/bin/wzai.mjs start
+wzai start
 ```
 
-```bash [检查环境与配置]
-node cli/bin/wzai.mjs doctor
-node cli/bin/wzai.mjs config show
+```bash [从源码仓库]
+# 向导会询问几个问题并生成 .wzai/
+npm run wzai -- init
+
+# 启动（首次自动编译 Go 二进制，需要 Go 1.26+）
+npm start
 ```
 
 :::
 
-> 需要 Node.js 18+；从源码启动/编译还需要 Go 1.26+。发布包已包含预编译二进制，无需安装 Go。
+> 需要 Node.js 18+；npm 安装版与 GitHub 发布包无需 Go。源码仓库从 `wzai start`/`wzai build` 需要 Go 1.26+。
 
 ## 仓库包含什么
 
@@ -74,7 +80,7 @@ node cli/bin/wzai.mjs config show
 | `wzai/` | wzai Bot 主模块：IM 适配器、插件、WebUI、Human Agent 插件 |
 | `internal/`、`pkg/`、`cmd/maibot/` | Maisaka Agent 核心模块（与 `wzai/internal` 同步的镜像） |
 | `frontend/` | Vben WebUI 前端源码 |
-| `cli/` | 开箱即用 CLI（Node.js / ESM，零运行时依赖） |
+| `cli/` | 开箱即用 CLI（npm 包 `wzai`，Node.js / ESM，零运行时依赖） |
 | `templates/` | 各模式默认配置模板 |
 | `docs/` | 你正在阅读的 VitePress 文档站 |
 

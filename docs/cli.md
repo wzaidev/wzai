@@ -1,14 +1,16 @@
 # wzai CLI 命令参考
 
-CLI 位于 `cli/bin/wzai.mjs`，零运行时依赖，可通过以下任意方式执行：
+CLI 位于 `cli/bin/wzai.mjs`（源码），通过 npm 包 [`wzai`](https://www.npmjs.com/package/wzai) 发布，零运行时依赖，可通过以下任意方式执行：
 
 ```bash
-node cli/bin/wzai.mjs <命令> [选项]     # 源码仓库或发布包内直接运行
-npm run wzai -- <命令> [选项]           # 仓库根目录 npm scripts
-npm start                               # 等价于 wzai start（未初始化会进入向导）
+npm install -g wzai                      # 全局安装后直接使用 wzai
+npx wzai <命令> [选项]                   # 免安装运行 npm 包
+node cli/bin/wzai.mjs <命令> [选项]      # 源码仓库或发布包内直接运行
+npm run wzai -- <命令> [选项]            # 仓库根目录 npm scripts
+npm start                                # 等价于 wzai start（未初始化会进入向导）
 ```
 
-安装为本地命令（可选，在仓库根目录执行 `npm link ./cli`，之后可直接用 `wzai`）。
+npm 安装版首次 `wzai start` 会自动从 GitHub Releases 下载对应版本的预编译运行时到 `~/.wzai/runtime/`，无需安装 Go；源码仓库运行 `wzai build` / `wzai start` 需要 Go 1.26+。
 
 ## `wzai init`（别名 `onboard`）
 
@@ -56,11 +58,12 @@ wzai start [部署目录] [--rebuild] [--quiet]
 
 1. 未初始化时：交互终端会自动进入向导；非交互环境会提示先运行 `wzai init`；
 2. 校验部署配置（缺失文件会报错并退出；占位符 API Key 会给出警告）；
-3. 按需编译 Go 二进制到 `bin/`：
-   - 完整模式：`wzai/cmd/wzai` → `bin/wzai-bot(.exe)`
-   - 核心模式：根模块 `cmd/maibot` → `bin/maisaka(.exe)`
+3. 解析可执行文件：
+   - 源码仓库：按需编译 Go 二进制到 `bin/`（完整模式 `wzai/cmd/wzai` → `bin/wzai-bot(.exe)`，核心模式根模块 `cmd/maibot` → `bin/maisaka(.exe)`）；
+   - GitHub 发布包：直接使用包内 `bin/` 预编译二进制；
+   - npm 安装包：首次启动自动下载对应版本的发布包到 `~/.wzai/runtime/`；
 4. 自动设置 `WZAI_RESOURCE_DIR` 与 `WZAI_INSTANCE_DIR`，在部署目录启动；
-5. `Ctrl+C` 转发给子进程并等待退出；`--rebuild` 强制重新编译。
+5. `Ctrl+C` 转发给子进程并等待退出；`--rebuild` 强制重新编译（仅源码仓库）。
 
 ## `wzai doctor`（别名 `check`）
 
@@ -81,6 +84,8 @@ wzai config wizard [部署目录]     # 重新运行配置向导
 ```
 
 ## `wzai build`
+
+> 仅源码仓库或完整发布包可用（npm 安装包不包含 Go 源码）。
 
 ```bash
 wzai build                 # 编译 wzai-bot 与 maisaka 到 bin/

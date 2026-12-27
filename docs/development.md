@@ -23,8 +23,9 @@ python scripts/sync_agent_core.py --prune   # 同步并删除镜像中多余文�
 
 ```text
 .
-├─ cli/                      # Node.js CLI（零运行时依赖）
+├─ cli/                      # Node.js CLI（npm 包名 wzai，零运行时依赖）
 │  ├─ bin/wzai.mjs
+│  ├─ scripts/               # prepack / postpack：打包模板与运行资源进 npm 包
 │  ├─ src/
 │  └─ test/
 ├─ docs/                     # VitePress 文档站
@@ -48,9 +49,10 @@ python scripts/verify_all.py --fast
 cd wzai && go test ./...
 go test ./...
 
-# CLI 检查与测试
+# CLI 检查、测试与 npm 打包检查
 npm --prefix cli run check
 npm --prefix cli test
+cd cli && npm pack --dry-run && cd ..
 
 # 文档本地预览 / 构建
 npm run docs:dev
@@ -99,9 +101,19 @@ pnpm build:antd
    ```
 
 3. `Release` workflow 自动：
+   - 校验 tag 版本与 `cli/package.json` 版本一致；
    - 交叉编译 `wzai-bot` 与 `maisaka`（Windows / Linux / macOS，amd64 / arm64）；
-   - 打包发布包（含二进制、`resources/`、`templates/`、`cli/`）；
+   - 打包发布包 `wzai-<tag>-<os>-<arch>`（含二进制、`resources/`、`templates/`、`cli/`）与 CLI tarball；
    - 从**当前 tag 与上一个 tag 之间的提交记录**生成发布说明；
-   - 创建 GitHub Release 并上传全部产物。
+   - 创建 GitHub Release 并上传全部产物；
+   - 若仓库 Secrets 中配置了 `NPM_TOKEN`，将 npm 包 `wzai` 发布到 npmjs（已存在同版本会自动跳过）。
 
-详见 [贡献指南](https://github.com/wzaidev/wzai-next/blob/main/CONTRIBUTING.md)。
+本地发布 npm 包：
+
+```bash
+cd cli
+npm login
+npm publish --access public
+```
+
+详见 [贡献指南](https://github.com/wzaidev/wzai/blob/main/CONTRIBUTING.md)。

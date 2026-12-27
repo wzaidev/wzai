@@ -13,7 +13,7 @@
 
 请通过 GitHub 的私密漏洞报告功能提交：
 
-1. 打开 https://github.com/wzaidev/wzai-next/security/advisories/new
+1. 打开 https://github.com/wzaidev/wzai/security/advisories/new
 2. 描述漏洞影响、复现步骤、受影响版本与可能的修复建议；
 3. 如无法使用 GitHub 私密报告，可发送邮件至 `yeqiu6080@gmail.com`，标题注明 `[SECURITY] wzai-next`。
 

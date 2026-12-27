@@ -9,12 +9,15 @@
 - 开箱即用 CLI（`cli/`，Node.js ESM 零运行时依赖）：`init` 交互向导、`start` 自动编译与启动、`doctor` 诊断、`config show/validate/edit/path/wizard`、`build`、`docs`；
 - 非交互初始化：`wzai init --yes --provider ... --api-key ... --adapter ...`；
 - VitePress 文档站（`docs/`）：快速开始、配置指南、CLI 参考、Agent 能力、开发与排查文档；
-- 仓库工程化：MIT License、贡献指南、行为准则、安全策略、Issue/PR 模板、Dependabot、CI / Docs / Release 工作流；
-- 推送 `v*` 标签自动跨平台编译 `wzai-bot` 与 `maisaka`、打包发布包与 CLI tarball，并以 tag 间提交记录生成发布说明；
+- 仓库工程化：贡献指南、行为准则、安全策略、Issue/PR 模板、Dependabot、CI / Docs / Release 工作流；
+- 发布 npm 包 [`wzai`](https://www.npmjs.com/package/wzai)：全局安装或 `npx wzai` 即可初始化与启动；npm 包自带模板/prompts/locales，首次启动自动下载对应版本预编译运行时（无需 Go）；
+- 推送 `v*` 标签自动跨平台编译 `wzai-bot` 与 `maisaka`、打包发布包与 CLI tarball、发布 npm 包（配置 `NPM_TOKEN` 时），并以 tag 间提交记录生成发布说明；
 - 配置模板目录 `templates/`，内置 Agent / Human Agent / 外接 Planner / ACP 外接 Agent 等能力。
 
 ### 🔧 Changed
 
+- 仓库地址更名为 https://github.com/wzaidev/wzai ，文档站同步迁移至 https://wzaidev.github.io/wzai/ ；
+- 许可证改为 **MIT + No Capture License (MITNC-1.1)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，Source-Available，非 OSI 开源；含 Claude-GPL 条件与 Excluded Party / Excluded Uses 限制）；
 - 整理工作区：移除本地开发笔记、迁移脚本、运行数据库与个人示例配置；新增忽略规则避免运行数据与密钥进入仓库；
 - `wzai examples` 与默认聊天配置改为中性、可直接使用的模板。
 
