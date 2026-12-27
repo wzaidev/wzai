@@ -53,6 +53,71 @@ function extractArchive(archive, extractDir, format) {
   return spawnSync('tar', ['-xzf', archive, '-C', extractDir], { encoding: 'utf8' })
 }
 
+function fileHasContent(p) {
+  try {
+    return fs.statSync(p).size > 0
+  } catch {
+    return false
+  }
+}
+
+function downloadWithFetch(url, archive) {
+  if (typeof fetch !== 'function') return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 20000)
+    fetch(url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': `wzai-cli/${CLI_VERSION}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        fs.writeFileSync(archive, Buffer.from(await res.arrayBuffer()))
+        resolve(fileHasContent(archive))
+      })
+      .catch(() => resolve(false))
+      .finally(() => clearTimeout(timer))
+  })
+}
+
+function downloadWithCommand(command, args, options = {}) {
+  try {
+    const res = spawnSync(command, args, { encoding: 'utf8', timeout: 600000, ...options })
+    return res.status === 0
+  } catch {
+    return false
+  }
+}
+
+async function downloadArchive(url, archive, tag, assetName) {
+  if (process.platform === 'win32') {
+    // Windows 上 Node/curl 不读取系统 IE/WinINET 代理，而 PowerShell Invoke-WebRequest 会读取；
+    // 优先走 PowerShell，避免直连 GitHub 超时拖慢首次启动。
+    const script = "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri $env:WZAI_DL_URL -OutFile $env:WZAI_DL_DEST"
+    const ps = downloadWithCommand('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      env: { ...process.env, WZAI_DL_URL: url, WZAI_DL_DEST: archive },
+    })
+    if (ps && fileHasContent(archive)) return
+  }
+
+  if (await downloadWithFetch(url, archive)) return
+
+  const curl = process.platform === 'win32' ? 'curl.exe' : 'curl'
+  if (downloadWithCommand(curl, ['-fL', '--retry', '2', '--connect-timeout', '20', '--max-time', '600', '-o', archive, url]) && fileHasContent(archive)) {
+    return
+  }
+
+  const gh = downloadWithCommand('gh', ['release', 'download', tag, '-R', RELEASE_REPO, '-p', assetName, '-D', path.dirname(archive), '--clobber'])
+  if (gh && fileHasContent(archive)) return
+
+  throw new Error(
+    `下载预编译运行时失败：${url}\n` +
+    `请检查网络或代理（Node fetch / curl 可能需要 HTTPS_PROXY；Windows 已尝试系统代理），` +
+    `也可设置 WZAI_RUNTIME_URL 指向镜像地址，或从 https://github.com/${RELEASE_REPO}/releases 手动下载发布包。`,
+  )
+}
+
 /**
  * Download the matching GitHub Release bundle into ~/.wzai/runtime when the
  * CLI was installed from npm (no Go source, no bundled binaries).
@@ -69,25 +134,13 @@ export async function ensureReleaseRuntime({ quiet = false } = {}) {
   const tag = releaseTag()
   const name = `wzai-${tag}-${platform}-${arch}`
   const format = platform === 'windows' ? 'zip' : 'tar.gz'
-  const url = `https://github.com/${RELEASE_REPO}/releases/download/${tag}/${name}.${format}`
-  if (typeof fetch !== 'function') {
-    throw new Error('当前 Node.js 不支持内置 fetch（需要 Node.js 18+），无法自动下载运行时。')
-  }
+  const assetName = `${name}.${format}`
+  const url = process.env.WZAI_RUNTIME_URL || `https://github.com/${RELEASE_REPO}/releases/download/${tag}/${assetName}`
   if (!quiet) console.log(`📥 首次运行：下载预编译运行时 ${url}`)
-  const res = await fetch(url, {
-    redirect: 'follow',
-    headers: { 'User-Agent': `wzai-cli/${CLI_VERSION}` },
-  })
-  if (!res.ok) {
-    throw new Error(
-      `下载预编译运行时失败（HTTP ${res.status}）：${url}\n` +
-      `请检查网络，或从 https://github.com/${RELEASE_REPO}/releases 手动下载发布包解压后运行。`,
-    )
-  }
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'wzai-runtime-'))
   try {
-    const archive = path.join(tmpBase, `${name}.${format}`)
-    fs.writeFileSync(archive, Buffer.from(await res.arrayBuffer()))
+    const archive = path.join(tmpBase, assetName)
+    await downloadArchive(url, archive, tag, assetName)
     const extractDir = path.join(tmpBase, 'extract')
     ensureDir(extractDir)
     const extracted = extractArchive(archive, extractDir, format)

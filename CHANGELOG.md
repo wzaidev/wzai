@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-27
+
+### 🐛 Fixed
+
+- 修复 `wzai` npm 安装版首次下载预编译运行时在 Windows 系统代理环境下失败的问题：优先使用 PowerShell（读取 WinINET 系统代理），并依次回退 Node fetch、curl、`gh release download`；支持 `WZAI_RUNTIME_URL` 指向镜像/本地地址，延长慢速网络下载超时。
+
+### 🐛 Fixed（1.1.0）
+
+- 修复 `v1.1.0` 跨平台构建：非 Windows 平台补充 `resumeProcess` 空实现，Linux/macOS/Windows amd64+arm64 均可编译；
+- `/api/auth/status` 公开注册策略（mode/审批/default group），登录注册页可读取当前策略。
+
 ## [1.1.0] - 2026-12-27
 
 ### ✨ Added
