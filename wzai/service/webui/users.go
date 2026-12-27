@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/wzai/wzai/internal/accounts"
 )
 
 // UserGroup is a named set of dashboard permissions.
@@ -56,12 +58,19 @@ type usersFile struct {
 }
 
 // userManager owns users, groups, sessions and bot-registration codes.
+// When db is non-nil all state is persisted in the deployment database via
+// internal/accounts; otherwise the legacy users.json file mode is used.
 type userManager struct {
 	mu       sync.RWMutex
 	path     string
 	data     *usersFile
 	sessions map[string]*tokenSession // token → session
 	codes    map[string]*botCode      // registration code → pending
+	db       *accounts.Service
+}
+
+func newDBUserManager(svc *accounts.Service) *userManager {
+	return &userManager{db: svc}
 }
 
 // botCode is a one-shot registration payload issued to a social identity.
@@ -119,6 +128,9 @@ func newUserManager(path string) *userManager {
 
 // Load reads the persisted user file; creates root when absent.
 func (m *userManager) Load() error {
+	if m.db != nil {
+		return nil
+	}
 	loadJSONFile(m.path, m.data)
 	if m.data.Groups == nil {
 		m.data.Groups = defaultGroups()
@@ -143,6 +155,9 @@ func (m *userManager) Load() error {
 
 // persist writes the user file (0600 for secrets).
 func (m *userManager) persist() error {
+	if m.db != nil {
+		return nil
+	}
 	return saveJSONFile(m.path, m.data)
 }
 
@@ -259,6 +274,13 @@ func randomCode() string {
 
 // CreateUser adds a user with optional password. Group must exist.
 func (m *userManager) CreateUser(name, password, group string) (*User, error) {
+	if m.db != nil {
+		u, err := m.db.CreateUser(name, password, group)
+		if err != nil {
+			return nil, mapAccountErr(err)
+		}
+		return dbUserToLegacy(u), nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	name = strings.TrimSpace(name)
@@ -285,6 +307,9 @@ func (m *userManager) CreateUser(name, password, group string) (*User, error) {
 
 // SetPassword updates a user's password.
 func (m *userManager) SetPassword(name, password string) error {
+	if m.db != nil {
+		return mapAccountErr(m.db.SetPassword(name, password))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.data.Users[name]
@@ -308,6 +333,9 @@ func (m *userManager) SetPassword(name, password string) error {
 
 // DeleteUser removes a non-root user and drops its sessions.
 func (m *userManager) DeleteUser(name string) error {
+	if m.db != nil {
+		return mapAccountErr(m.db.DeleteUser(name))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if name == "root" {
@@ -329,6 +357,12 @@ func (m *userManager) DeleteUser(name string) error {
 
 // SetUserGroup moves a user to a different group.
 func (m *userManager) SetUserGroup(name, group string) error {
+	if m.db != nil {
+		if name == "root" {
+			return ErrRootImmutable
+		}
+		return mapAccountErr(m.db.SetUserGroup(name, group))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if name == "root" {
@@ -347,6 +381,20 @@ func (m *userManager) SetUserGroup(name, group string) error {
 
 // ListUsers returns users (redacted bindings kept).
 func (m *userManager) ListUsers() []*User {
+	if m.db != nil {
+		rows, err := m.db.ListUsers()
+		if err != nil {
+			return nil
+		}
+		out := make([]*User, 0, len(rows))
+		for i := range rows {
+			u := dbUserToLegacy(&rows[i])
+			u.PasswordHash = ""
+			u.Bindings = m.bindingsFor(rows[i].ID)
+			out = append(out, u)
+		}
+		return out
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]*User, 0, len(m.data.Users))
@@ -360,6 +408,15 @@ func (m *userManager) ListUsers() []*User {
 
 // GetUser returns a full copy for internal use.
 func (m *userManager) GetUser(name string) (*User, bool) {
+	if m.db != nil {
+		u, err := m.db.GetUserByUsername(name)
+		if err != nil {
+			return nil, false
+		}
+		legacy := dbUserToLegacy(u)
+		legacy.Bindings = m.bindingsFor(u.ID)
+		return legacy, true
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	u, ok := m.data.Users[name]
@@ -372,6 +429,9 @@ func (m *userManager) GetUser(name string) (*User, bool) {
 
 // rootNeedsPassword reports whether root still has no password set.
 func (m *userManager) rootNeedsPassword() bool {
+	if m.db != nil {
+		return m.db.RootNeedsPassword()
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	u, ok := m.data.Users["root"]
@@ -381,6 +441,17 @@ func (m *userManager) rootNeedsPassword() bool {
 // ---------- groups ----------
 
 func (m *userManager) ListGroups() []*UserGroup {
+	if m.db != nil {
+		rows, err := m.db.ListGroups()
+		if err != nil {
+			return nil
+		}
+		out := make([]*UserGroup, 0, len(rows))
+		for _, g := range rows {
+			out = append(out, &UserGroup{Name: g.Name, Perms: g.Perms, BuiltIn: g.BuiltIn, Rotation: g.Rotation})
+		}
+		return out
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]*UserGroup, 0, len(m.data.Groups))
@@ -392,6 +463,13 @@ func (m *userManager) ListGroups() []*UserGroup {
 }
 
 func (m *userManager) UpsertGroup(name string, perms []string, rotation bool) (*UserGroup, error) {
+	if m.db != nil {
+		g, err := m.db.UpsertGroup(name, perms, rotation)
+		if err != nil {
+			return nil, mapAccountErr(err)
+		}
+		return &UserGroup{Name: g.Name, Perms: g.Perms, BuiltIn: g.BuiltIn, Rotation: g.Rotation}, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	name = strings.TrimSpace(name)
@@ -409,6 +487,9 @@ func (m *userManager) UpsertGroup(name string, perms []string, rotation bool) (*
 }
 
 func (m *userManager) DeleteGroup(name string) error {
+	if m.db != nil {
+		return mapAccountErr(m.db.DeleteGroup(name))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	g, ok := m.data.Groups[name]
@@ -429,6 +510,9 @@ func (m *userManager) DeleteGroup(name string) error {
 
 // PermsForUser resolves a user's effective permission set.
 func (m *userManager) PermsForUser(name string) []string {
+	if m.db != nil {
+		return m.db.PermsForUser(name)
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	u, ok := m.data.Users[name]
@@ -444,6 +528,9 @@ func (m *userManager) PermsForUser(name string) []string {
 
 // RotationForUser tells whether a user's tokens auto-expire.
 func (m *userManager) RotationForUser(name string) bool {
+	if m.db != nil {
+		return m.db.RotationForUser(name)
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	u, ok := m.data.Users[name]
@@ -461,6 +548,13 @@ const fixedTTL = 7 * 24 * time.Hour
 
 // CreateSession issues a token for user; duration depends on group.Rotation.
 func (m *userManager) CreateSession(userName string, rotation bool) *tokenSession {
+	if m.db != nil {
+		sess, err := m.db.CreateSession(userName, rotation)
+		if err != nil {
+			return nil
+		}
+		return &tokenSession{Token: sess.Token, UserName: sess.UserName, CreatedAt: sess.CreatedAt, ExpiresAt: sess.ExpiresAt}
+	}
 	b := make([]byte, 24)
 	rand.Read(b)
 	s := &tokenSession{
@@ -502,6 +596,15 @@ func (m *userManager) purgeExpiredLocked(now time.Time) int {
 // 已过期的会话会被立刻从会话表里删除（不只是拒绝）：否则没人再用的过期
 // 会话会永远留在内存里。
 func (m *userManager) ValidateSession(token string) (*User, bool) {
+	if m.db != nil {
+		u, ok := m.db.ValidateSession(token)
+		if !ok {
+			return nil, false
+		}
+		legacy := dbUserToLegacy(u)
+		legacy.PasswordHash = ""
+		return legacy, true
+	}
 	m.mu.RLock()
 	s, ok := m.sessions[token]
 	if !ok {
@@ -531,6 +634,16 @@ func (m *userManager) ValidateSession(token string) (*User, bool) {
 
 // RefreshSession re-issues a token for the same user.
 func (m *userManager) RefreshSession(oldToken string) (*tokenSession, error) {
+	if m.db != nil {
+		sess, err := m.db.RefreshSession(oldToken)
+		if err != nil {
+			if errors.Is(err, accounts.ErrBadCredentials) || errors.Is(err, accounts.ErrUserDisabled) || errors.Is(err, accounts.ErrUserPending) {
+				return nil, ErrBadCredentials
+			}
+			return nil, mapAccountErr(err)
+		}
+		return &tokenSession{Token: sess.Token, UserName: sess.UserName, CreatedAt: sess.CreatedAt, ExpiresAt: sess.ExpiresAt}, nil
+	}
 	m.mu.RLock()
 	s, ok := m.sessions[oldToken]
 	var expired bool
@@ -556,6 +669,17 @@ func (m *userManager) RefreshSession(oldToken string) (*tokenSession, error) {
 // 令牌一旦出现在 HTTP 响应里，就会被浏览器历史、反向代理访问日志和
 // 截图/录屏带走，管理端只需要能定位并吊销会话即可。
 func (m *userManager) ListSessions() []*TokenInfo {
+	if m.db != nil {
+		rows, err := m.db.ListSessions()
+		if err != nil {
+			return nil
+		}
+		out := make([]*TokenInfo, 0, len(rows))
+		for i := range rows {
+			out = append(out, &TokenInfo{Token: rows[i].Token, UserName: rows[i].UserName, ExpiresAt: rows[i].ExpiresAt, Remaining: rows[i].Remaining})
+		}
+		return out
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now()
@@ -591,6 +715,10 @@ func (m *userManager) DropSession(token string) {
 	if token == "" {
 		return
 	}
+	if m.db != nil {
+		_ = m.db.DropSession(token)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.sessions[token]; ok {
@@ -616,6 +744,13 @@ func (m *userManager) DropSession(token string) {
 
 // IssueBotCode creates a one-shot registration code bound to a social identity.
 func (m *userManager) IssueBotCode(adapter, userID, nickname string) *botCode {
+	if m.db != nil {
+		code, expiresAt, err := m.db.IssueBotRegisterCode(adapter, userID, nickname)
+		if err != nil {
+			return nil
+		}
+		return &botCode{Code: code, Adapter: adapter, UserID: userID, Nickname: nickname, ExpiresAt: expiresAt}
+	}
 	c := &botCode{
 		Code:      randomCode(),
 		Adapter:   adapter,
@@ -631,6 +766,13 @@ func (m *userManager) IssueBotCode(adapter, userID, nickname string) *botCode {
 
 // RedeemBotCode validates the code and returns the social identity it binds.
 func (m *userManager) RedeemBotCode(code string) (*botCode, error) {
+	if m.db != nil {
+		adapter, userID, nickname, err := m.db.RedeemBotRegisterCode(code)
+		if err != nil {
+			return nil, ErrCodeInvalid
+		}
+		return &botCode{Code: strings.ToUpper(strings.TrimSpace(code)), Adapter: adapter, UserID: userID, Nickname: nickname}, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c, ok := m.codes[strings.ToUpper(strings.TrimSpace(code))]
@@ -645,6 +787,20 @@ func (m *userManager) RedeemBotCode(code string) (*botCode, error) {
 
 // BindSocial attaches a social identity to a user, ensuring exclusivity.
 func (m *userManager) BindSocial(userName, adapter, userID, nickname string) error {
+	if m.db != nil {
+		u, err := m.db.GetUserByUsername(userName)
+		if err != nil {
+			return mapAccountErr(err)
+		}
+		_, berr := m.db.BindIMIdentity(u.ID, adapter, userID, nickname)
+		if berr != nil {
+			if errors.Is(berr, accounts.ErrIdentityBound) {
+				return ErrAlreadyBound
+			}
+			return mapAccountErr(berr)
+		}
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, u := range m.data.Users {
@@ -674,6 +830,24 @@ func (m *userManager) BindSocial(userName, adapter, userID, nickname string) err
 
 // UnbindSocial detaches a binding.
 func (m *userManager) UnbindSocial(userName, adapter string) error {
+	if m.db != nil {
+		u, err := m.db.GetUserByUsername(userName)
+		if err != nil {
+			return mapAccountErr(err)
+		}
+		rows, lerr := m.db.ListIMIdentities(u.ID)
+		if lerr != nil {
+			return lerr
+		}
+		for _, r := range rows {
+			if r.Platform == adapter {
+				if uerr := m.db.UnbindIMIdentity(u.ID, r.Platform, r.IMUserID); uerr != nil {
+					return mapAccountErr(uerr)
+				}
+			}
+		}
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.data.Users[userName]
@@ -692,6 +866,13 @@ func (m *userManager) UnbindSocial(userName, adapter string) error {
 
 // FindBySocial locates the user with a given social identity.
 func (m *userManager) FindBySocial(adapter, userID string) (*User, bool) {
+	if m.db != nil {
+		u, _, err := m.db.ResolveIMIdentity(adapter, userID)
+		if err != nil {
+			return nil, false
+		}
+		return dbUserToLegacy(u), true
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, u := range m.data.Users {
@@ -709,6 +890,16 @@ func (m *userManager) FindBySocial(adapter, userID string) (*User, bool) {
 
 // LoginUser verifies name+password and issues a session.
 func (m *userManager) LoginUser(name, password string) (*tokenSession, error) {
+	if m.db != nil {
+		sess, _, err := m.db.LoginUser(name, password)
+		if err != nil {
+			if errors.Is(err, accounts.ErrBadCredentials) || errors.Is(err, accounts.ErrUserDisabled) || errors.Is(err, accounts.ErrUserPending) {
+				return nil, ErrBadCredentials
+			}
+			return nil, mapAccountErr(err)
+		}
+		return &tokenSession{Token: sess.Token, UserName: sess.UserName, CreatedAt: sess.CreatedAt, ExpiresAt: sess.ExpiresAt}, nil
+	}
 	u, ok := m.GetUser(name)
 	if !ok {
 		return nil, ErrBadCredentials
@@ -727,6 +918,9 @@ func (m *userManager) LoginUser(name, password string) (*tokenSession, error) {
 
 // upgradePasswordHash 在旧格式摘要验证通过后，用新的 KDF 重算并落盘。
 func (m *userManager) upgradePasswordHash(name, password string) {
+	if m.db != nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.data.Users[name]
@@ -759,6 +953,23 @@ func (m *userManager) IssueBotToken(adapter, userID string) (*tokenSession, *Use
 // hasPassword 直接查存储而不是看传入的副本：ValidateSession 会主动抹掉
 // 副本里的散列，若只看副本就会永远误报"未设密码"。
 func (m *userManager) publicUser(u *User) map[string]any {
+	if m.db != nil {
+		out := map[string]any{
+			"name":        u.Name,
+			"group":       u.Group,
+			"bindings":    u.Bindings,
+			"createdAt":   u.CreatedAt,
+			"hasPassword": m.hasPassword(u.Name),
+		}
+		if row, err := m.db.GetUserByUsername(u.Name); err == nil {
+			out["id"] = row.ID
+			out["displayName"] = row.DisplayName
+			out["disabled"] = row.Disabled
+			out["status"] = row.Status
+			out["isRoot"] = row.IsRoot
+		}
+		return out
+	}
 	return map[string]any{
 		"name":        u.Name,
 		"group":       u.Group,
@@ -770,6 +981,10 @@ func (m *userManager) publicUser(u *User) map[string]any {
 
 // hasPassword 判断账号是否设置过口令（只读存储，绝不返回散列本身）。
 func (m *userManager) hasPassword(name string) bool {
+	if m.db != nil {
+		u, err := m.db.GetUserByUsername(name)
+		return err == nil && u.PasswordHash != ""
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	u, ok := m.data.Users[name]
@@ -841,6 +1056,9 @@ func (b *AuthBots) LookupByBinding(adapter, userID string) (*User, bool) {
 // UnbindBySocial clears a social identity's binding (from whatever user).
 func (b *AuthBots) UnbindBySocial(adapter, userID string) error {
 	mgr := b.mgr
+	if mgr.db != nil {
+		return mapAccountErr(mgr.db.AdminUnbindIMIdentity(adapter, userID))
+	}
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
 	for _, u := range mgr.data.Users {
@@ -862,6 +1080,10 @@ func (b *AuthBots) UnbindBySocial(adapter, userID string) error {
 // were revoked.
 func (b *AuthBots) RevokeAllSessions(userName string) int {
 	m := b.mgr
+	if m.db != nil {
+		n, _ := m.db.RevokeAllUserSessions(userName)
+		return int(n)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0

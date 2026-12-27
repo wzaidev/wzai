@@ -484,5 +484,9 @@ func AllModels() []any {
 		&HighFrequencyTerm{}, &OnlineTime{}, &Expression{}, &Jargon{}, &BinaryData{},
 		&PersonInfo{}, &ChatSession{}, &BotPlatformAccount{},
 		&FileAsset{}, &FileBinding{}, &FileParse{}, &Note{}, &Trigger{}, &ReplyDedupKey{},
+		&User{}, &UserSession{}, &UserGroup{}, &RegistrationSetting{}, &InviteCode{},
+		&Agent{}, &AgentMember{}, &AgentBot{}, &IMIdentity{},
+		&GroupSetting{}, &GroupSettingRevision{}, &SandboxTarget{},
+		&AuditLog{}, &OneTimeToken{}, &Setting{},
 	}
 }

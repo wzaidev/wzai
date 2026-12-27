@@ -78,11 +78,26 @@ func OptionsFromConfig(cfg config.DatabaseConfig) Options {
 var (
 	mu               sync.RWMutex
 	instance         *gorm.DB
+	configured       bool
 	dbPath           string
 	backend          string
 	configuredOption = DefaultOptions()
 	log              = logger.Get("database")
 )
+
+// IsOpen reports whether a database connection is currently open.
+func IsOpen() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return instance != nil
+}
+
+// IsConfigured reports whether Configure has been called explicitly.
+func IsConfigured() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return configured
+}
 
 // Configure 设置后续 Open/Get 使用的数据库参数。
 //
@@ -95,6 +110,7 @@ func Configure(opts Options) error {
 	}
 	mu.Lock()
 	configuredOption = resolved
+	configured = true
 	mu.Unlock()
 	return nil
 }

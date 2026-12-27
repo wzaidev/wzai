@@ -16,6 +16,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wzai/wzai/internal/accounts"
+	"github.com/wzai/wzai/internal/config"
+	"github.com/wzai/wzai/internal/db"
 )
 
 // apiResponse is the envelope every endpoint returns. Keeping one shape means
@@ -192,6 +198,9 @@ type Service struct {
 
 	// users handles dashboard auth, sessions and user-group permissions.
 	users *userManager
+	// accounts is the DB-backed account & multi-agent control-plane service
+	// (nil when auth runs in the legacy users.json file mode).
+	accounts *accounts.Service
 	// logBuffer is the ring buffer feeding /api/ws/logs.
 	logs *logBuffer
 	// dataDir is where webui state (users file) is persisted.
@@ -285,17 +294,63 @@ func (s *Service) Log(level, msg string) {
 	}
 }
 
-// EnableAuth turns on bearer auth. users persisted at <dataDir>/users.json.
-// Returns true on first init (no users file existed before this call).
+// EnableAuth turns on bearer auth. It prefers the deployment database when
+// one is open/configured (or when a deployed bot_config.toml with [database]
+// exists next to dataDir); otherwise it falls back to the legacy
+// <dataDir>/users.json file store so tests and minimal embedders keep working.
 func (s *Service) EnableAuth(dataDir string) (bool, error) {
+	if db.IsOpen() || db.IsConfigured() {
+		if gdb, err := db.Get(); err == nil && gdb != nil {
+			return s.EnableAuthDB(gdb, dataDir, dataKeyDir(dataDir))
+		}
+	}
+	// Auto-initialise the database from the deploy config when available.
+	if cfg, gdb, ok := tryOpenDeployDB(dataDir); ok {
+		_ = cfg
+		return s.EnableAuthDB(gdb, dataDir, dataKeyDir(dataDir))
+	}
 	m := newUserManager(filepath.Join(dataDir, "users.json"))
 	_, statErr := os.Stat(filepath.Join(dataDir, "users.json"))
 	if err := m.Load(); err != nil {
 		return false, err
 	}
 	s.users = m
+	s.accounts = nil
 	s.dataDir = dataDir
 	return os.IsNotExist(statErr), nil
+}
+
+func dataKeyDir(dataDir string) string {
+	clean := filepath.Clean(dataDir)
+	parent := filepath.Dir(clean)
+	if parent == "." || parent == string(filepath.Separator) {
+		return clean
+	}
+	return parent
+}
+
+// tryOpenDeployDB looks for <deploy>/config/bot_config.toml relative to
+// dataDir (<deploy>/data/webui) and opens the configured database.
+func tryOpenDeployDB(dataDir string) (*config.Config, *gorm.DB, bool) {
+	deployRoot := filepath.Dir(filepath.Clean(dataDir))
+	configDir := filepath.Join(deployRoot, "config")
+	botPath := filepath.Join(configDir, "bot_config.toml")
+	if _, err := os.Stat(botPath); err != nil {
+		return nil, nil, false
+	}
+	mgr := config.NewManagerWithPaths(botPath, filepath.Join(configDir, "model_config.toml"))
+	cfg, err := mgr.Load()
+	if err != nil {
+		return nil, nil, false
+	}
+	if err := db.Configure(db.OptionsFromConfig(cfg.Database)); err != nil {
+		return nil, nil, false
+	}
+	gdb, err := db.Open()
+	if err != nil {
+		return nil, nil, false
+	}
+	return cfg, gdb, true
 }
 
 // AuthMiddleware enforces bearer token on /api/* except /auth/* and /health.
@@ -383,6 +438,10 @@ func (s *Service) apiAuthRegister(w http.ResponseWriter, r *http.Request) {
 		writeErrorReq(w, r, 500, "auth not enabled")
 		return
 	}
+	if s.accounts != nil {
+		s.apiAuthRegisterDB(w, r)
+		return
+	}
 	var body struct {
 		Code     string `json:"code"`
 		Username string `json:"username"`
@@ -460,10 +519,15 @@ func (s *Service) apiAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	perms := s.users.PermsForUser(u.Name)
-	writeJSONReq(w, r, map[string]any{
-		"user":  s.users.publicUser(u),
-		"perms": perms,
-	})
+	resp := map[string]any{
+		"user":        s.users.publicUser(u),
+		"perms":       perms,
+		"permissions": perms,
+	}
+	for k, v := range s.accountsMeExtra(u) {
+		resp[k] = v
+	}
+	writeJSONReq(w, r, resp)
 }
 
 // issueBotToken is called by AuthBots.IssueLogin to mint a short-lived
@@ -514,6 +578,11 @@ func (s *Service) apiAuthSetupRoot(w http.ResponseWriter, r *http.Request) {
 	if err := s.users.SetPassword("root", body.Password); err != nil {
 		writeErrorReq(w, r, 500, err.Error())
 		return
+	}
+	if s.accounts != nil {
+		if root, err := s.accounts.GetUserByUsername("root"); err == nil {
+			s.accounts.Audit(accounts.AuditEntry{ActorID: root.ID, ActorName: root.Username, Action: "auth.setup_root", TargetType: "user", TargetID: root.Username, IP: clientIP(r)})
+		}
 	}
 	sess := s.users.CreateSession("root", s.users.RotationForUser("root"))
 	writeJSONReq(w, r, sessionView(sess, s.users.PermsForUser("root"), s.users.RotationForUser("root")))
@@ -598,7 +667,8 @@ func (s *Service) Routes() []Route {
 		{"GET /api/auth/status", PermPublic, "查询是否需要初始化 root 密码", s.apiAuthStatus, false, false},
 		{"POST /api/auth/setup-root", PermPublic, "初始化 root 密码（一次性）", s.apiAuthSetupRoot, false, false},
 		{"POST /api/auth/login", PermPublic, "账号密码登录", s.apiAuthLogin, false, false},
-		{"POST /api/auth/register", PermPublic, "用 bot 注册码创建账号", s.apiAuthRegister, false, false},
+		{"POST /api/auth/register", PermPublic, "注册账号（bot 注册码 / open / invite / im_auto）", s.apiAuthRegister, false, false},
+		{"POST /api/auth/im-token/redeem", PermPublic, "兑换 IM 一次性令牌（登录/绑定/群管理）", s.apiAuthIMTokenRedeem, false, false},
 		{"POST /api/auth/refresh", "", "续期令牌", s.apiAuthRefresh, false, false},
 		{"POST /api/auth/logout", "", "注销当前会话", s.apiAuthLogout, false, false},
 		{"GET /api/auth/me", "", "当前用户信息", s.apiAuthMe, false, false},
@@ -663,8 +733,67 @@ func (s *Service) Routes() []Route {
 		{"GET /api/user/info", "", "当前用户（vben 布局）", s.apiVbenUserInfo, false, false},
 		{"GET /api/menu/all", "", "菜单树（按权限过滤）", s.apiVbenMenuAll, false, false},
 
+		// ---- registration settings & invites (root) ----
+		{"GET /api/registration/settings", "", "读取注册策略（root）", s.apiRegistrationGet, false, false},
+		{"PUT /api/registration/settings", "", "更新注册策略（root）", s.apiRegistrationUpdate, false, false},
+		{"GET /api/invites", "", "邀请码列表（root）", s.apiInvitesList, false, false},
+		{"POST /api/invites", "", "创建邀请码（root）", s.apiInvitesCreate, false, false},
+		{"POST /api/invites/{id}/revoke", "", "吊销邀请码（root）", s.apiInviteRevoke, false, false},
+		{"DELETE /api/invites/{id}", "", "删除邀请码（root）", s.apiInviteDelete, false, false},
+
+		// ---- current user IM identities ----
+		{"GET /api/me/im-identities", "", "我的 IM 身份列表", s.apiMeIMList, false, false},
+		{"POST /api/me/im-identities", "", "绑定 IM 身份（或兑换绑定令牌）", s.apiMeIMBind, false, false},
+		{"DELETE /api/me/im-identities/{platform}/{imUserID}", "", "解绑 IM 身份", s.apiMeIMUnbind, false, false},
+		{"POST /api/me/im-identities/merge", "", "合并 IM 身份到当前账号", s.apiMeIMMerge, false, false},
+
+		// ---- agents / members / bots / group overrides / sandboxes ----
+		{"GET /api/agents", "", "Agent 列表（root 默认全部）", s.apiAgentsList, false, false},
+		{"POST /api/agents", "", "创建 Agent", s.apiAgentsCreate, false, false},
+		{"POST /api/agents/invites/accept", "", "接受 Agent 邀请令牌", s.apiAgentInviteAccept, false, false},
+		{"GET /api/agents/{id}", "", "Agent 详情（敏感项掩码）", s.apiAgentGet, false, false},
+		{"PATCH /api/agents/{id}", "", "更新 Agent（Admin+）", s.apiAgentPatch, false, false},
+		{"DELETE /api/agents/{id}", "", "删除 Agent（Owner/root）", s.apiAgentDelete, false, false},
+		{"POST /api/agents/{id}/config/reveal", "", "揭示 Agent 敏感配置（需密码二次验证）", s.apiAgentRevealConfig, false, false},
+		{"GET /api/agents/{id}/members", "", "Agent 成员列表（Viewer+）", s.apiAgentMembersList, false, false},
+		{"POST /api/agents/{id}/members", "", "添加 Agent 成员（Owner/root）", s.apiAgentMembersAdd, false, false},
+		{"PATCH /api/agents/{id}/members/{userID}", "", "调整成员角色（Owner/root）", s.apiAgentMemberUpdate, false, false},
+		{"DELETE /api/agents/{id}/members/{userID}", "", "移除成员（Owner/root）", s.apiAgentMemberDelete, false, false},
+		{"POST /api/agents/{id}/transfer", "", "转移 Agent 所有权（Owner/root）", s.apiAgentTransfer, false, false},
+		{"POST /api/agents/{id}/invites", "", "创建 Agent 成员邀请（Owner/root）", s.apiAgentInviteCreate, false, false},
+		{"GET /api/agents/{id}/bots", "", "Agent 机器人绑定列表", s.apiAgentBotsList, false, false},
+		{"POST /api/agents/{id}/bots", "", "绑定机器人（Admin+）", s.apiAgentBotsAdd, false, false},
+		{"PATCH /api/agents/{id}/bots/{botID}", "", "更新机器人绑定（Admin+）", s.apiAgentBotUpdate, false, false},
+		{"DELETE /api/agents/{id}/bots/{botID}", "", "解绑机器人（Admin+）", s.apiAgentBotDelete, false, false},
+		{"GET /api/agents/{id}/groups", "", "群覆盖配置列表", s.apiAgentGroupsList, false, false},
+		{"GET /api/agents/{id}/groups/{platform}/{groupID}", "", "读取群覆盖配置（api_key 掩码）", s.apiAgentGroupGet, false, false},
+		{"PUT /api/agents/{id}/groups/{platform}/{groupID}", "", "写入群覆盖配置/群级模型（Admin+/群管理员）", s.apiAgentGroupPut, false, false},
+		{"DELETE /api/agents/{id}/groups/{platform}/{groupID}", "", "删除群覆盖配置", s.apiAgentGroupDelete, false, false},
+		{"POST /api/agents/{id}/groups/{platform}/{groupID}/verify-admin", "", "校验 IM 身份在该群是否 owner/admin", s.apiAgentGroupVerifyAdmin, false, false},
+		{"POST /api/agents/{id}/groups/{platform}/{groupID}/reveal", "", "揭示群级模型 api_key（需密码+审计）", s.apiAgentGroupReveal, false, false},
+		{"GET /api/agents/{id}/sandboxes", "", "SSH 沙盒目标列表（掩码）", s.apiAgentSandboxesList, false, false},
+		{"POST /api/agents/{id}/sandboxes", "", "新增 SSH 沙盒目标（Admin+）", s.apiAgentSandboxCreate, false, false},
+		{"GET /api/agents/{id}/sandboxes/{sandboxID}", "", "SSH 沙盒目标详情（掩码）", s.apiAgentSandboxGet, false, false},
+		{"PATCH /api/agents/{id}/sandboxes/{sandboxID}", "", "更新 SSH 沙盒目标（Admin+）", s.apiAgentSandboxPatch, false, false},
+		{"DELETE /api/agents/{id}/sandboxes/{sandboxID}", "", "删除 SSH 沙盒目标（Admin+）", s.apiAgentSandboxDelete, false, false},
+		{"POST /api/agents/{id}/sandboxes/{sandboxID}/reveal", "", "揭示沙盒凭据（需密码+审计）", s.apiAgentSandboxReveal, false, false},
+
+		// ---- audit & global policies ----
+		{"GET /api/audit-logs", "", "审计日志（root 全部 / 普通用户按权限过滤）", s.apiAuditLogs, false, false},
+		{"GET /api/policies/{key}", "", "读取全局策略/配额（root）", s.apiPolicyGet, false, false},
+		{"PUT /api/policies/{key}", "", "更新全局策略/配额（root）", s.apiPolicyPut, false, false},
+
 		// ---- admin: users / groups / sessions ----
 		{"GET /api/users", PermAdmin, "用户列表", s.apiAdminListUsers, false, false},
+		{"GET /api/users/{id}", PermAdmin, "用户详情", s.apiUserGet, false, false},
+		{"PATCH /api/users/{id}", PermAdmin, "更新用户（密码/禁用/角色/审批）", s.apiUserPatch, false, false},
+		{"POST /api/users/{id}/disable", PermAdmin, "禁用用户", s.apiUserSetDisabled(true), false, false},
+		{"POST /api/users/{id}/enable", PermAdmin, "启用用户", s.apiUserSetDisabled(false), false, false},
+		{"POST /api/users/{id}/approve", PermAdmin, "审批通过/变更状态", s.apiUserApprove, false, false},
+		{"POST /api/users/{id}/reset-password", PermAdmin, "重置用户密码", s.apiUserResetPassword, false, false},
+		{"GET /api/users/{id}/im-identities", PermAdmin, "用户 IM 身份列表", s.apiUserIMList, false, false},
+		{"POST /api/users/{id}/im-identities", PermAdmin, "为用户绑定 IM 身份", s.apiUserIMBind, false, false},
+		{"DELETE /api/users/{id}/im-identities/{platform}/{imUserID}", PermAdmin, "解绑用户 IM 身份", s.apiUserIMUnbind, false, false},
 		{"POST /api/users", PermAdmin, "创建用户", s.apiAdminCreateUser, false, false},
 		{"POST /api/users/{name}/password", PermAdmin, "重设密码", s.apiAdminSetPassword, false, false},
 		{"POST /api/users/{name}/group", PermAdmin, "调整用户组", s.apiAdminSetGroup, false, false},
@@ -1520,12 +1649,28 @@ func (s *Service) apiAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Group == "" {
 		body.Group = "viewer"
 	}
+	if s.accounts != nil && body.Group == "super" {
+		if actor, ok := s.currentAccount(r); !ok || !actor.IsRoot {
+			writeErrorReq(w, r, 403, "forbidden: only root may create super accounts")
+			return
+		}
+	}
 	u, err := s.users.CreateUser(body.Name, body.Password, body.Group)
 	if err != nil {
 		writeErrorReq(w, r, 409, err.Error())
 		return
 	}
-	writeJSONReq(w, r, map[string]any{"name": u.Name, "group": u.Group, "createdAt": u.CreatedAt})
+	out := map[string]any{"name": u.Name, "group": u.Group, "createdAt": u.CreatedAt}
+	if s.accounts != nil {
+		if row, ferr := s.accounts.GetUserByUsername(u.Name); ferr == nil {
+			out["id"] = row.ID
+			out["displayName"] = row.DisplayName
+			out["isRoot"] = row.IsRoot
+			out["disabled"] = row.Disabled
+			out["status"] = row.Status
+		}
+	}
+	writeJSONReq(w, r, out)
 }
 
 func (s *Service) apiAdminSetPassword(w http.ResponseWriter, r *http.Request) {
@@ -1540,7 +1685,18 @@ func (s *Service) apiAdminSetPassword(w http.ResponseWriter, r *http.Request) {
 		writeErrorReq(w, r, 400, "bad json")
 		return
 	}
-	if err := s.users.SetPassword(r.PathValue("name"), body.Password); err != nil {
+	targetRef := r.PathValue("name")
+	if s.accounts != nil {
+		actor, _ := s.currentAccount(r)
+		if target, ferr := s.accounts.FindUser(targetRef); ferr == nil {
+			targetRef = target.Username
+			if target.IsRoot && (actor == nil || !actor.IsRoot) {
+				writeErrorReq(w, r, 403, "forbidden: only root may change root password")
+				return
+			}
+		}
+	}
+	if err := s.users.SetPassword(targetRef, body.Password); err != nil {
 		writeErrorReq(w, r, 500, err.Error())
 		return
 	}
@@ -1571,7 +1727,13 @@ func (s *Service) apiAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErrorReq(w, r, 500, "auth not enabled")
 		return
 	}
-	if err := s.users.DeleteUser(r.PathValue("name")); err != nil {
+	ref := r.PathValue("name")
+	if s.accounts != nil {
+		if target, ferr := s.accounts.FindUser(ref); ferr == nil {
+			ref = target.Username
+		}
+	}
+	if err := s.users.DeleteUser(ref); err != nil {
 		writeErrorReq(w, r, 409, err.Error())
 		return
 	}
@@ -1590,7 +1752,18 @@ func (s *Service) apiAdminUnbind(w http.ResponseWriter, r *http.Request) {
 		writeErrorReq(w, r, 400, "bad json")
 		return
 	}
-	if err := s.users.UnbindSocial(r.PathValue("name"), body.Adapter); err != nil {
+	targetRef := r.PathValue("name")
+	if s.accounts != nil {
+		actor, _ := s.currentAccount(r)
+		if target, ferr := s.accounts.FindUser(targetRef); ferr == nil {
+			targetRef = target.Username
+			if target.IsRoot && (actor == nil || !actor.IsRoot) {
+				writeErrorReq(w, r, 403, "forbidden: only root may modify root bindings")
+				return
+			}
+		}
+	}
+	if err := s.users.UnbindSocial(targetRef, body.Adapter); err != nil {
 		writeErrorReq(w, r, 500, err.Error())
 		return
 	}
