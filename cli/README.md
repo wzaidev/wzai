@@ -13,15 +13,22 @@ npx @wzai/cli init
 ## 快速开始
 
 ```bash
-wzai init          # 交互式向导，生成统一的 .wzai/ 部署目录
+wzai init          # 交互式向导：只问数据库 + root 账号，生成 .wzai/ 并初始化数据库
 wzai start         # 校验配置并启动 wzai 运行时（Bot + Human Agent）；npm 安装版首次会下载预编译运行时
 wzai doctor        # 环境 / 配置 / 端口诊断
-wzai config show   # 查看配置（API Key 脱敏）
+wzai config show   # 查看配置（API Key 脱敏；显示数据库与 root 账号）
 ```
 
-`init` 只询问必要选项（模型服务商、API Key、接入方式；OneBot 再问管理员 QQ），其余使用默认值，并自动准备运行时、初始化 SQLite 数据库 `data/wzai.db`（`--skip-db` 可跳过）。
+`init` 只询问数据库与 root 管理员账号：
 
-部署目录只包含一套配置：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。运行时只有单个二进制 `bin/wzai`：默认启动 Bot + Human Agent，`bin/wzai core run` 可直接运行内嵌 Agent 核心；旧 bot / core 部署布局仍可被自动识别并兼容启动。`--mode` 已不再需要（传入旧参数会被忽略，仍生成统一布局）。
+- **数据库**：SQLite（默认，路径 `data/wzai.db`）或 PostgreSQL（DSN，或 host/port/user/password/dbname/sslmode 分段填写后拼成 `postgres://...` DSN）。
+- **root 账号**：用户名（默认 `root`）与必填密码。非交互用 `--yes --root-password <密码>`；密码只通过 stdin 传给 `core auth bootstrap-root`，不写入配置、日志或 meta。
+
+模型服务商、API Key、模型、接入方式（适配器）与 Agent 参数不再在向导中询问，默认生成占位 `model_config.toml`（DeepSeek + `your-api-key`）与 `adapters: {}`，启动后登录 WebUI 后台配置即可。兼容 flags（`--provider`、`--api-key`、`--model`、`--base-url`、`--adapter`、`--owner`、`--nickname`、`--bot-port`、`--human-port`、`--no-webui`、`--no-human-webui`、`--ws-*` 等）仍可用；`--api-key` 不会当作 root 密码。
+
+数据库相关 flags：`--db sqlite|postgres`、`--sqlite-path <path>`、`--db-dsn <DSN>`、`--db-host`、`--db-port`、`--db-user`、`--db-password`、`--db-name`、`--db-sslmode`。默认 SQLite 写入 `[database] type = "sqlite"` 与 `sqlite_path`；PostgreSQL 写入 `type = "postgres"` 与转义后的 `dsn`。`--skip-db` 或环境变量 `WZAI_SKIP_DB_INIT=1` 可跳过运行时准备、`core db migrate` 与 root bootstrap（稍后运行 `wzai start` 或手动初始化）。
+
+部署目录只包含一套配置：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`，默认 `adapters: {}`）、`config/bot_config.toml`（含 `[database]`）、`config/model_config.toml`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`；不再生成 `human/config`、`config/chat`。`.wzai-meta.json` schema 2 只记录 `dbType`、`rootUser` 等非敏感信息，不保存 DSN / root 密码。运行时只有单个二进制 `bin/wzai`：默认启动 Bot + Human Agent，`bin/wzai core run` 可直接运行内嵌 Agent 核心；旧 bot / core 部署布局仍可被自动识别并兼容启动。`--mode` 已不再需要（传入旧参数会被忽略，仍生成统一布局）。
 
 源码仓库用法：
 
@@ -30,7 +37,7 @@ node cli/bin/wzai.mjs init
 node cli/bin/wzai.mjs start
 ```
 
-从源码运行时首次 `init`/`start` 需要 Go 1.26+ 自动编译；npm 安装版首次 `init`/`start` 会从 GitHub Releases 下载对应平台的预编译运行时（Windows / Linux / macOS，amd64 / arm64）到 `~/.wzai/runtime/`，无需安装 Go。`init` 会同时执行 `wzai core db migrate` 初始化 SQLite 数据库；可用 `--skip-db` 跳过。
+从源码运行时首次 `init`/`start` 需要 Go 1.26+ 自动编译；npm 安装版首次 `init`/`start` 会从 GitHub Releases 下载对应平台的预编译运行时（Windows / Linux / macOS，amd64 / arm64）到 `~/.wzai/runtime/`，无需安装 Go。`init` 生成配置后会先在部署目录执行 `wzai core db migrate`，再执行 `wzai core auth bootstrap-root --username <rootUser> --password-stdin` 创建 root 账号；失败时非 0 退出但保留已生成的配置，修复后重试 `wzai start` 或 `wzai init --force` 即可。
 
 完整参数、配置指南与常见问题见 [文档站](https://wzaidev.github.io/wzai/) 或仓库根目录 `README.md`。
 

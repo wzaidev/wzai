@@ -3,14 +3,17 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { buildBinaries, ensureBinary, startArgsForLayout, startEnvForLayout } from '../src/commands.mjs'
 import { LAYOUT, detectLayout } from '../src/config.mjs'
+import { collectWizardOptions } from '../src/wizard.mjs'
 
 const cliRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(cliRoot, '..')
 const cli = path.join(cliRoot, 'bin', 'wzai.mjs')
+const ROOT_PASSWORD = 'RootPass-测试-123'
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'wzai-cli-test-'))
@@ -25,10 +28,120 @@ function run(args, opts = {}) {
   })
 }
 
-test('init --yes generates a unified wzai deployment (stdin + ollama)', () => {
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function runWizardInteractive(answers, flags = {}) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const logs = []
+  const originalLog = console.log
+  console.log = (...args) => { logs.push(args.join(' ')) }
+  try {
+    const promise = collectWizardOptions({ flags, interactive: true, input, output })
+    for (const answer of answers) {
+      await sleep(25)
+      input.write(`${answer}\n`)
+    }
+    await sleep(25)
+    input.end()
+    const options = await promise
+    return { options, output: `${logs.join('\n')}\n${output.read()?.toString() || ''}` }
+  } finally {
+    console.log = originalLog
+  }
+}
+
+test('init --yes defaults to SQLite + root account and placeholder model config', () => {
   const dir = tmpDir()
   const r = run([
     'init', '--yes', '--dir', dir,
+    '--root-user', 'admin', '--root-password', ROOT_PASSWORD,
+  ])
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /初始化完成/)
+  assert.doesNotMatch(r.stdout, new RegExp(ROOT_PASSWORD))
+  assert.match(r.stdout, /跳过|未创建|--skip-db/)
+
+  const yaml = fs.readFileSync(path.join(dir, 'wzai.yaml'), 'utf8')
+  assert.match(yaml, /instance_dir: "\."/)
+  assert.match(yaml, /adapters: \{\}/)
+  assert.doesNotMatch(yaml, /stdin: \{\}/)
+  assert.doesNotMatch(yaml, /onebotv11:/)
+  assert.match(yaml, /plugins:\n\s+- system\n\s+- help\n\s+- human/)
+  assert.match(yaml, /webui:\n\s+enabled: true/)
+  assert.match(yaml, /disable_webui: false/)
+
+  const bot = fs.readFileSync(path.join(dir, 'config', 'bot_config.toml'), 'utf8')
+  assert.match(bot, /\[database\][\s\S]*?type = "sqlite"/)
+  assert.match(bot, /\[database\][\s\S]*?dsn = ""/)
+  assert.match(bot, /\[database\][\s\S]*?sqlite_path = "data\/wzai\.db"/)
+  assert.match(bot, /max_open_conns = 4/)
+
+  const model = fs.readFileSync(path.join(dir, 'config', 'model_config.toml'), 'utf8')
+  assert.match(model, /name = "DeepSeek"/)
+  assert.match(model, /api_key = "your-api-key"/)
+  assert.match(model, /model_identifier = "deepseek-chat"/)
+
+  assert.equal(fs.existsSync(path.join(dir, 'config', 'core', 'access-control.json')), true)
+  for (const d of ['data', 'logs', 'plugins', 'plugins_ext']) {
+    assert.equal(fs.statSync(path.join(dir, d)).isDirectory(), true, `missing dir ${d}`)
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'human', 'config')), false)
+  assert.equal(fs.existsSync(path.join(dir, 'human')), false)
+  assert.equal(fs.existsSync(path.join(dir, 'config', 'chat')), false)
+
+  const metaText = fs.readFileSync(path.join(dir, '.wzai-meta.json'), 'utf8')
+  assert.doesNotMatch(metaText, new RegExp(ROOT_PASSWORD))
+  assert.doesNotMatch(metaText, /postgres:\/\//)
+  const meta = JSON.parse(metaText)
+  assert.equal(meta.schema, 2)
+  assert.equal(meta.mode, 'wzai')
+  assert.equal(meta.adapter, '')
+  assert.equal(meta.dbType, 'sqlite')
+  assert.equal(meta.rootUser, 'admin')
+  assert.equal(meta.rootPassword, undefined)
+  assert.equal(meta.dbDsn, undefined)
+  assert.equal(detectLayout(dir), LAYOUT.UNIFIED)
+
+  const show = run(['config', 'show', dir])
+  assert.equal(show.status, 0, show.stderr)
+  assert.match(show.stdout, /部署布局: wzai/)
+  assert.match(show.stdout, /数据库:\s+SQLite/)
+  assert.match(show.stdout, /root:\s+admin/)
+  assert.match(show.stdout, /your-api-key/)
+  assert.doesNotMatch(show.stdout, new RegExp(ROOT_PASSWORD))
+
+  const cfgPath = run(['config', 'path', dir])
+  assert.equal(cfgPath.status, 0, cfgPath.stderr)
+  assert.equal(path.resolve(cfgPath.stdout.trim()), path.resolve(dir, 'config', 'model_config.toml'))
+
+  const validate = run(['config', 'validate', dir])
+  assert.equal(validate.status, 0, validate.stderr + validate.stdout)
+  assert.match(validate.stdout, /配置校验通过/)
+
+  const doctor = run(['doctor', dir])
+  assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout)
+  assert.match(doctor.stdout, /数据库：SQLite/)
+  assert.match(doctor.stdout, /root 账号：admin/)
+  assert.match(doctor.stdout, /一切就绪/)
+  assert.doesNotMatch(doctor.stdout, /wzai-bot/)
+})
+
+test('non-interactive init requires --root-password and never falls back to --api-key', () => {
+  const dir = tmpDir()
+  const missing = run(['init', '--yes', '--dir', dir, '--api-key', 'sk-should-not-be-root'])
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.stderr + missing.stdout, /--root-password/)
+  assert.equal(fs.existsSync(path.join(dir, 'wzai.yaml')), false)
+})
+
+test('init --yes retains advanced flags (ollama + stdin adapter)', () => {
+  const dir = tmpDir()
+  const r = run([
+    'init', '--yes', '--dir', dir,
+    '--root-password', ROOT_PASSWORD,
     '--provider', 'ollama', '--model', 'qwen2.5:7b',
     '--adapter', 'stdin', '--nickname', '测试助手',
     '--bot-port', '18080', '--human-port', '18010',
@@ -52,54 +165,25 @@ test('init --yes generates a unified wzai deployment (stdin + ollama)', () => {
   assert.match(bot, /port = 18010/)
   assert.match(bot, /host = "127\.0\.0\.1"/)
 
-  assert.equal(fs.existsSync(path.join(dir, 'config', 'core', 'access-control.json')), true)
-  for (const d of ['data', 'logs', 'plugins', 'plugins_ext']) {
-    assert.equal(fs.statSync(path.join(dir, d)).isDirectory(), true, `missing dir ${d}`)
-  }
-  assert.equal(fs.existsSync(path.join(dir, 'human', 'config')), false)
-  assert.equal(fs.existsSync(path.join(dir, 'human')), false)
-
   const meta = JSON.parse(fs.readFileSync(path.join(dir, '.wzai-meta.json'), 'utf8'))
-  assert.equal(meta.schema, 2)
-  assert.equal(meta.mode, 'wzai')
   assert.equal(meta.provider, 'ollama')
   assert.equal(meta.adapter, 'stdin')
   assert.equal(meta.botPort, 18080)
   assert.equal(meta.humanPort, 18010)
-  assert.equal(detectLayout(dir), LAYOUT.UNIFIED)
-
-  // config show 必须脱敏 API Key（none 模式下显示为空）
-  const show = run(['config', 'show', dir])
-  assert.equal(show.status, 0, show.stderr)
-  assert.match(show.stdout, /部署布局: wzai/)
-  assert.match(show.stdout, /qwen2\.5:7b/)
-  assert.match(show.stdout, /config[\\/]model_config\.toml/)
-
-  const cfgPath = run(['config', 'path', dir])
-  assert.equal(cfgPath.status, 0, cfgPath.stderr)
-  assert.equal(path.resolve(cfgPath.stdout.trim()), path.resolve(dir, 'config', 'model_config.toml'))
-
-  const validate = run(['config', 'validate', dir])
-  assert.equal(validate.status, 0, validate.stderr + validate.stdout)
-  assert.match(validate.stdout, /配置校验通过/)
-
-  const doctor = run(['doctor', dir])
-  assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout)
-  assert.match(doctor.stdout, /一切就绪/)
-  assert.match(doctor.stdout, /尚未编译二进制|bin[\\/]wzai/)
-  assert.doesNotMatch(doctor.stdout, /wzai-bot/)
 })
 
 test('init --yes with api key generates bearer config and config show masks secret', () => {
   const dir = tmpDir()
   const secret = 'sk-super-secret-value-12345'
   const r = run([
-    'init', '--yes', '--dir', dir, '--provider', 'deepseek',
-    '--api-key', secret, '--adapter', 'onebot11-ws', '--owner', '987654321',
+    'init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD,
+    '--provider', 'deepseek', '--api-key', secret,
+    '--adapter', 'onebot11-ws', '--owner', '987654321',
     '--ws-port', '13001', '--human-port', '18012', '--bot-port', '18082',
   ])
   assert.equal(r.status, 0, r.stderr + r.stdout)
   assert.doesNotMatch(r.stdout, new RegExp(secret))
+  assert.doesNotMatch(r.stdout, new RegExp(ROOT_PASSWORD))
   const model = fs.readFileSync(path.join(dir, 'config', 'model_config.toml'), 'utf8')
   assert.match(model, new RegExp(secret))
   assert.match(model, /auth_type = "bearer"/)
@@ -116,21 +200,111 @@ test('init --yes with api key generates bearer config and config show masks secr
   assert.match(show.stdout, /sk-\*+45/)
 
   // overwrite protection: without --force non-interactive fails, with --force succeeds
-  const again = run(['init', '--yes', '--dir', dir, '--provider', 'deepseek'])
+  const again = run(['init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD])
   assert.notEqual(again.status, 0)
   assert.match(again.stderr + again.stdout, /--force/)
-  const forced = run(['init', '--yes', '--force', '--dir', dir, '--provider', 'deepseek', '--api-key', 'sk-new-key-123456'])
+  const forced = run(['init', '--yes', '--force', '--dir', dir, '--root-password', ROOT_PASSWORD, '--api-key', 'sk-new-key-123456'])
   assert.equal(forced.status, 0, forced.stderr + forced.stdout)
   const meta = JSON.parse(fs.readFileSync(path.join(dir, '.wzai-meta.json'), 'utf8'))
   assert.equal(meta.mode, 'wzai')
   assert.equal(meta.schema, 2)
 })
 
+test('init --yes supports PostgreSQL via segmented flags with TOML-safe DSN', () => {
+  const dir = tmpDir()
+  const dbPassword = 'p@ss"w\\ord'
+  const r = run([
+    'init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD,
+    '--db', 'postgres',
+    '--db-host', 'db.local', '--db-port', '5433', '--db-user', 'wzai',
+    '--db-password', dbPassword, '--db-name', 'wzai_bot', '--db-sslmode', 'disable',
+  ])
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  assert.doesNotMatch(r.stdout, new RegExp(ROOT_PASSWORD))
+  assert.doesNotMatch(r.stdout, new RegExp(dbPassword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+
+  const bot = fs.readFileSync(path.join(dir, 'config', 'bot_config.toml'), 'utf8')
+  assert.match(bot, /\[database\][\s\S]*?type = "postgres"/)
+  const dsnLine = bot.split('\n').find((line) => /^\s*dsn\s*=/.test(line))
+  assert.ok(dsnLine, 'bot_config.toml must contain database.dsn')
+  const expectedDsn = `postgres://wzai:${dbPassword}@db.local:5433/wzai_bot?sslmode=disable`
+  assert.equal(dsnLine.slice(dsnLine.indexOf('=') + 1).trim(), JSON.stringify(expectedDsn))
+
+  const metaText = fs.readFileSync(path.join(dir, '.wzai-meta.json'), 'utf8')
+  assert.doesNotMatch(metaText, /postgres:\/\//)
+  assert.doesNotMatch(metaText, new RegExp(dbPassword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.doesNotMatch(metaText, new RegExp(ROOT_PASSWORD))
+  const meta = JSON.parse(metaText)
+  assert.equal(meta.dbType, 'postgres')
+  assert.equal(meta.rootUser, 'root')
+
+  const show = run(['config', 'show', dir])
+  assert.equal(show.status, 0, show.stderr + show.stdout)
+  assert.match(show.stdout, /数据库:\s+PostgreSQL/)
+  assert.doesNotMatch(show.stdout, new RegExp(dbPassword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+
+  const validate = run(['config', 'validate', dir])
+  assert.equal(validate.status, 0, validate.stderr + validate.stdout)
+})
+
+test('init --yes supports PostgreSQL via --db-dsn alone', () => {
+  const dir = tmpDir()
+  const dsn = 'postgresql://wzai:secret@pg.internal:5432/wzai?sslmode=require'
+  const r = run([
+    'init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD,
+    '--db-dsn', dsn,
+  ])
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  const bot = fs.readFileSync(path.join(dir, 'config', 'bot_config.toml'), 'utf8')
+  assert.match(bot, /type = "postgres"/)
+  const dsnLine = bot.split('\n').find((line) => /^\s*dsn\s*=/.test(line))
+  assert.equal(dsnLine.slice(dsnLine.indexOf('=') + 1).trim(), JSON.stringify(dsn))
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, '.wzai-meta.json'), 'utf8'))
+  assert.equal(meta.dbType, 'postgres')
+})
+
+test('interactive wizard only asks for database and root account', async () => {
+  const { options, output } = await runWizardInteractive(['', '', '', 'MyRootPass!'])
+  assert.equal(options.dbType, 'sqlite')
+  assert.equal(options.sqlitePath, 'data/wzai.db')
+  assert.equal(options.rootUser, 'root')
+  assert.equal(options.rootPassword, 'MyRootPass!')
+  assert.equal(options.adapter, '')
+  assert.deepEqual(options.owners, [])
+  assert.match(output, /① 数据库/)
+  assert.match(output, /② root 管理员用户名/)
+  assert.match(output, /root 管理员密码/)
+  assert.doesNotMatch(output, /模型服务商/)
+  assert.doesNotMatch(output, /API Key/)
+  assert.doesNotMatch(output, /消息接入方式/)
+  assert.doesNotMatch(output, /管理员 QQ/)
+})
+
+test('interactive wizard supports PostgreSQL segmented input without echoing secret defaults', async () => {
+  const { options, output } = await runWizardInteractive([
+    '2', // PostgreSQL
+    '', // DSN 留空 -> 分段填写
+    '', // host
+    '', // port
+    '', // user
+    'db-secret', // password
+    '', // dbname
+    '', // sslmode
+    '', // root user
+    'RootPass2!',
+  ])
+  assert.equal(options.dbType, 'postgres')
+  assert.equal(options.dbDsn, 'postgres://postgres:db-secret@localhost:5432/wzai?sslmode=disable')
+  assert.equal(options.rootUser, 'root')
+  assert.equal(options.rootPassword, 'RootPass2!')
+  assert.doesNotMatch(output, /\[db-secret\]/)
+})
+
 test('legacy --mode core flag is harmless and still generates the unified layout', () => {
   const dir = tmpDir()
   const r = run([
-    'init', '--yes', '--dir', dir, '--mode', 'core', '--provider', 'openai',
-    '--api-key', 'sk-openai-demo-key', '--model', 'gpt-4o-mini', '--adapter', 'stdin',
+    'init', '--yes', '--dir', dir, '--mode', 'core', '--root-password', ROOT_PASSWORD,
+    '--provider', 'openai', '--api-key', 'sk-openai-demo-key', '--model', 'gpt-4o-mini', '--adapter', 'stdin',
   ])
   assert.equal(r.status, 0, r.stderr + r.stdout)
   assert.equal(fs.existsSync(path.join(dir, 'wzai.yaml')), true)
@@ -138,6 +312,7 @@ test('legacy --mode core flag is harmless and still generates the unified layout
   assert.equal(fs.existsSync(path.join(dir, 'config', 'model_config.toml')), true)
   assert.equal(fs.existsSync(path.join(dir, 'config', 'core', 'access-control.json')), true)
   assert.equal(fs.existsSync(path.join(dir, 'human', 'config')), false)
+  assert.equal(fs.existsSync(path.join(dir, 'config', 'chat')), false)
   const model = fs.readFileSync(path.join(dir, 'config', 'model_config.toml'), 'utf8')
   assert.match(model, /https:\/\/api\.openai\.com\/v1/)
   assert.match(model, /gpt-4o-mini/)
@@ -151,15 +326,14 @@ test('legacy --mode core flag is harmless and still generates the unified layout
 test('legacy core layout (config/bot_config.toml + model_config.toml, no wzai.yaml) is detected and works', () => {
   const dir = tmpDir()
   const seed = run([
-    'init', '--yes', '--dir', dir, '--provider', 'openai',
-    '--api-key', 'sk-openai-legacy-key', '--model', 'gpt-4o-mini',
+    'init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD,
+    '--provider', 'openai', '--api-key', 'sk-openai-legacy-key', '--model', 'gpt-4o-mini',
     '--adapter', 'stdin', '--human-port', '18013',
   ])
   assert.equal(seed.status, 0, seed.stderr + seed.stdout)
-  // 还原旧 core 布局：只有根 config/bot_config.toml + model_config.toml，无 wzai.yaml / meta / chat / core。
+  // 还原旧 core 布局：只有根 config/bot_config.toml + model_config.toml，无 wzai.yaml / meta / core。
   fs.rmSync(path.join(dir, 'wzai.yaml'))
   fs.rmSync(path.join(dir, '.wzai-meta.json'))
-  fs.rmSync(path.join(dir, 'config', 'chat'), { recursive: true, force: true })
   fs.rmSync(path.join(dir, 'config', 'core'), { recursive: true, force: true })
   assert.equal(fs.existsSync(path.join(dir, 'config', 'bot_config.toml')), true)
   assert.equal(fs.existsSync(path.join(dir, 'config', 'model_config.toml')), true)
@@ -190,8 +364,8 @@ test('legacy bot layout (human/config + wzai.yaml instance_dir human) is detecte
   const dir = tmpDir()
   const secret = 'sk-legacy-bot-secret-67890'
   const seed = run([
-    'init', '--yes', '--dir', dir, '--provider', 'deepseek',
-    '--api-key', secret, '--adapter', 'stdin', '--nickname', '旧助手',
+    'init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD,
+    '--provider', 'deepseek', '--api-key', secret, '--adapter', 'stdin', '--nickname', '旧助手',
     '--bot-port', '18083', '--human-port', '18014',
   ])
   assert.equal(seed.status, 0, seed.stderr + seed.stdout)
@@ -243,6 +417,8 @@ test('help/version and unknown command behavior', () => {
   assert.match(help.stdout, /wzai init/)
   assert.match(help.stdout, /wzai start/)
   assert.match(help.stdout, /bin\/wzai/)
+  assert.match(help.stdout, /--db sqlite\|postgres/)
+  assert.match(help.stdout, /--root-password/)
   assert.doesNotMatch(help.stdout, /--mode\s/)
   const version = run(['--version'])
   assert.equal(version.status, 0)
@@ -290,19 +466,24 @@ test('npm package @wzai/cli is self-contained and works outside the repository',
   delete env.WZAI_REPO_ROOT
   delete env.WZAI_DEPLOY_DIR
   const deployDir = tmpDir()
-  const cli = path.join(pkgRoot, 'bin', 'wzai.mjs')
+  const pkgCli = path.join(pkgRoot, 'bin', 'wzai.mjs')
   const init = spawnSync(process.execPath, [
-    cli, 'init', '--yes', '--dir', deployDir, '--provider', 'ollama',
-    '--model', 'qwen2.5:7b', '--adapter', 'stdin', '--bot-port', '18090', '--human-port', '18011',
+    pkgCli, 'init', '--yes', '--dir', deployDir, '--root-password', ROOT_PASSWORD,
+    '--bot-port', '18090', '--human-port', '18011',
   ], { cwd: installDir, encoding: 'utf8', env, timeout: 20000 })
   assert.equal(init.status, 0, init.stderr + init.stdout)
   assert.match(init.stdout, /wzai start/)
   assert.doesNotMatch(init.stdout, /node cli\/bin\/wzai\.mjs start/)
+  assert.doesNotMatch(init.stdout, new RegExp(ROOT_PASSWORD))
   assert.equal(fs.existsSync(path.join(deployDir, 'config', 'model_config.toml')), true)
   assert.equal(fs.existsSync(path.join(deployDir, 'config', 'chat')), false)
   assert.equal(fs.existsSync(path.join(deployDir, 'human', 'config')), false)
+  const pkgYaml = fs.readFileSync(path.join(deployDir, 'wzai.yaml'), 'utf8')
+  assert.match(pkgYaml, /adapters: \{\}/)
+  const pkgModel = fs.readFileSync(path.join(deployDir, 'config', 'model_config.toml'), 'utf8')
+  assert.match(pkgModel, /api_key = "your-api-key"/)
 
-  const doctor = spawnSync(process.execPath, [cli, 'doctor', deployDir], {
+  const doctor = spawnSync(process.execPath, [pkgCli, 'doctor', deployDir], {
     cwd: installDir, encoding: 'utf8', env, timeout: 20000,
   })
   assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout)
@@ -310,11 +491,12 @@ test('npm package @wzai/cli is self-contained and works outside the repository',
   assert.match(doctor.stdout, /资源目录（prompts\/locales）/)
   assert.match(doctor.stdout, /一切就绪/)
 
-  const show = spawnSync(process.execPath, [cli, 'config', 'show', deployDir], {
+  const show = spawnSync(process.execPath, [pkgCli, 'config', 'show', deployDir], {
     cwd: installDir, encoding: 'utf8', env, timeout: 20000,
   })
   assert.equal(show.status, 0, show.stderr + show.stdout)
-  assert.match(show.stdout, /qwen2\.5:7b/)
+  assert.match(show.stdout, /DeepSeek/)
+  assert.match(show.stdout, /数据库:\s+SQLite/)
 })
 
 test('validate reports missing deployment and placeholder api key', () => {
@@ -322,7 +504,7 @@ test('validate reports missing deployment and placeholder api key', () => {
   const missing = run(['config', 'validate', dir])
   assert.notEqual(missing.status, 0)
 
-  const r = run(['init', '--yes', '--dir', dir, '--provider', 'deepseek', '--adapter', 'stdin'])
+  const r = run(['init', '--yes', '--dir', dir, '--root-password', ROOT_PASSWORD])
   assert.equal(r.status, 0, r.stderr + r.stdout)
   assert.match(r.stdout, /your-api-key/)
   const validate = run(['config', 'validate', dir])

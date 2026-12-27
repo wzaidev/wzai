@@ -26,9 +26,11 @@
 
 ```bash
 npm install -g @wzai/cli
-wzai init      # 只问模型/API Key/接入方式，生成 .wzai/ 并初始化数据库
+wzai init      # 只问数据库与 root 管理员账号，生成 .wzai/、初始化数据库并创建 root
 wzai start     # 启动；首次 init/start 会自动下载预编译运行时
 ```
+
+`init` 只询问数据库（SQLite 默认 `data/wzai.db`，或 PostgreSQL DSN/分段连接参数）与 root 管理员账号（用户名默认 `root` + 必填密码）。模型服务商、API Key、接入方式、适配器与 Agent 参数都使用默认值，启动后登录 WebUI 后台配置即可；root 密码不会写入配置、日志或 `.wzai-meta.json`，DSN（含数据库密码）只写入本地 `config/bot_config.toml` 的 `[database]` 段，不写入 meta 或日志。
 
 不想全局安装可以直接运行：
 
@@ -49,25 +51,35 @@ npm start
 ### 非交互初始化
 
 ```bash
-# DeepSeek + 本地控制台
-wzai init --yes --provider deepseek --api-key sk-xxx --adapter stdin
+# 默认 SQLite + root 账号（root 密码仅通过参数/stdin 传递，不写入配置）
+wzai init --yes --root-user root --root-password 'your-root-password'
 wzai start
 
-# 本地 Ollama，无需 API Key
-wzai init --yes --provider ollama --model qwen2.5:7b
+# PostgreSQL：省略 --db-dsn 时用分段参数拼出 DSN
+wzai init --yes --db postgres \
+  --db-host 127.0.0.1 --db-port 5432 --db-user wzai \
+  --db-password 'db-password' --db-name wzai --db-sslmode disable \
+  --root-password 'your-root-password'
+
+# 也可直接传 DSN
+wzai init --yes --db-dsn 'postgres://wzai:db-password@127.0.0.1:5432/wzai?sslmode=disable' \
+  --root-password 'your-root-password'
 ```
 
 源码仓库中把 `wzai` 换成 `node cli/bin/wzai.mjs`（或 `npm run wzai -- ...`）。
+
+> 兼容旧脚本的高级参数（`--provider`、`--api-key`、`--model`、`--base-url`、`--adapter`、`--owner`、`--nickname`、端口/WebUI/`--ws-*` 等）仍然可用，但交互向导不再询问。`--api-key` 只用于模型占位配置，不会当作 root 密码；`--adapter` 默认留空，表示接入方式在后台配置。
 
 ## 统一运行时
 
 wzai 只有一个运行时二进制 `bin/wzai`，没有独立的 bot / core 部署模式：
 
-- **`wzai init`**：只询问模型服务商、API Key 与接入方式；昵称/端口/WebUI/OneBot 连接参数均用默认值，生成配置后初始化 SQLite 数据库 `data/wzai.db`。
+- **`wzai init`**：只询问数据库（SQLite / PostgreSQL）与 root 管理员账号；模型 / API Key / 接入方式 / 适配器 / Agent / 昵称 / 端口 / WebUI 均用默认值并在后台配置。生成配置后通过 `wzai core db migrate` 初始化数据库，再用 `wzai core auth bootstrap-root --username <name> --password-stdin` 创建 root 账号；`--skip-db` 或 `WZAI_SKIP_DB_INIT=1` 可跳过这两步，稍后运行 `wzai start` 或手动初始化。
 - **`wzai start` / 直接运行 `bin/wzai`**：默认启动 wzai Bot + Human Agent（Agent 核心已内嵌），提供 wzai WebUI（默认 `127.0.0.1:8080`）与 Human Agent WebUI（默认 `127.0.0.1:8010`）。
 - **`human` 是原生常驻核心插件**：与宿主共享部署目录、配置与生命周期，不可禁用/热卸载/热重载；`/api/health` 聚合 human、adapters、WebUI 状态。
 - **`bin/wzai core run`**：高级用法，直接运行原 Agent 核心（适合只需要核心的场景）；这不是另一套部署模式，统一部署目录同样可用。
-- 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS）。
+- 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS），默认在后台配置；也可用 `--adapter` 显式预置。
+- 数据库支持 SQLite（默认，`data/wzai.db`）与 PostgreSQL（`[database] type = "postgres"` + `dsn`）。
 - 支持的模型服务商：DeepSeek、OpenAI、OpenRouter、SiliconFlow、Ollama 或自定义 OpenAI 兼容接口。
 
 `wzai init` 只生成一套统一部署目录；旧版 bot 布局（`human/config` + `wzai.yaml instance_dir: human`）与旧版 core 布局（仅根 `config/*.toml`）仍会被 CLI 自动识别并兼容启动。
@@ -92,17 +104,17 @@ wzai docs build             # 构建文档站（仅源码仓库）
 
 ```text
 .wzai/                              # 默认部署目录（已忽略）
-├─ .wzai-meta.json                  # 向导元数据（schema 2，不含密钥）
-├─ wzai.yaml                        # 框架配置；plugin_configs.human.instance_dir: "."
+├─ .wzai-meta.json                  # 向导元数据（schema 2，dbType/rootUser 等非敏感信息）
+├─ wzai.yaml                        # 框架配置；plugin_configs.human.instance_dir: "."；默认 adapters: {}
 ├─ config/
-│  ├─ bot_config.toml               # Human Agent / 核心配置
-│  ├─ model_config.toml             # 模型与 API Key
+│  ├─ bot_config.toml               # Human Agent / 核心配置 + [database] 段
+│  ├─ model_config.toml             # 模型与 API Key（默认占位 your-api-key）
 │  └─ core/access-control.json      # 核心访问控制默认配置
 ├─ data/  logs/
 └─ plugins/  plugins_ext/
 ```
 
-API Key 只保存在本地部署目录，请勿提交到仓库。
+API Key 只保存在本地部署目录，请勿提交到仓库。PostgreSQL DSN（含密码）会写入本地 `config/bot_config.toml` 的 `[database]`，root 密码只通过 stdin 传给 `core auth bootstrap-root`，不写入任何配置文件、日志或 meta。
 
 ## 仓库结构
 

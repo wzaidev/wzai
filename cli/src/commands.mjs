@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { stdin as processStdin, stdout as processStdout } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import {
-  CLI_VERSION, DEFAULT_BOT_PORT, DEFAULT_HUMAN_PORT, PROVIDERS,
+  CLI_VERSION, DEFAULT_BOT_PORT, DEFAULT_HUMAN_PORT, DEFAULT_ROOT_USER, PROVIDERS,
 } from './constants.mjs'
 import {
   LAYOUT, detectLayout, generateProject, layoutLabel, modelConfigPath, quickSyntaxCheck, readConfigSummary, validateProject,
@@ -83,39 +83,70 @@ export async function runInit(parsed, options = {}) {
     output: processStdout,
   })
   const meta = generateProject(root, deployDir, wizardOptions)
-  let dbStatus = 'deferred'
-  if (!hasFlag(flags, 'skip-db') && process.env.WZAI_SKIP_DB_INIT !== '1') {
+  const skipDb = hasFlag(flags, 'skip-db') || process.env.WZAI_SKIP_DB_INIT === '1'
+  const redact = (text) => {
+    let out = String(text ?? '')
+    for (const secret of [wizardOptions.rootPassword, wizardOptions.dbDsn]) {
+      if (secret && secret.length >= 3) out = out.split(secret).join('***')
+    }
+    return out
+  }
+  let dbStatus = 'skipped'
+  if (!skipDb) {
     try {
       const binPath = await ensureBinary(root, {
         moduleDir: 'wzai', pkg: './cmd/wzai', baseName: 'wzai', flags, quiet: true,
       })
-      const res = spawnSync(binPath, ['core', 'db', 'migrate'], {
+      const runCore = (args, extra = {}) => spawnSync(binPath, args, {
         cwd: deployDir,
         env: childEnv({ WZAI_INSTANCE_DIR: deployDir }),
         encoding: 'utf8',
+        ...extra,
       })
-      dbStatus = res.status === 0 ? 'ready' : 'deferred'
-    } catch {
-      dbStatus = 'deferred'
+      const migrate = runCore(['core', 'db', 'migrate'])
+      if (migrate.error) throw new Error(`无法运行 core db migrate：${migrate.error.message}`)
+      if (migrate.status !== 0) {
+        throw new Error(`core db migrate 失败（退出码 ${migrate.status}）${redact(migrate.stderr || migrate.stdout || '')}`)
+      }
+      // root 密码仅通过 stdin 传递，不出现在命令行参数、日志或配置中。
+      const bootstrap = runCore(
+        ['core', 'auth', 'bootstrap-root', '--username', wizardOptions.rootUser, '--password-stdin'],
+        { input: `${wizardOptions.rootPassword}\n` },
+      )
+      if (bootstrap.error) throw new Error(`无法运行 core auth bootstrap-root：${bootstrap.error.message}`)
+      if (bootstrap.status !== 0) {
+        throw new Error(`core auth bootstrap-root 失败（退出码 ${bootstrap.status}）${redact(bootstrap.stderr || bootstrap.stdout || '')}`)
+      }
+      dbStatus = 'ready'
+    } catch (err) {
+      const detail = redact(err?.message || err).trim()
+      throw new Error(
+        `数据库初始化失败：${detail}\n已生成的配置文件保留在 ${deployDir}。修复后请重新运行 wzai start 或 wzai init --force，也可使用 --skip-db 跳过并稍后手动初始化。`,
+      )
     }
-  } else {
-    dbStatus = 'skipped'
   }
   console.log('\n✅ 初始化完成')
   console.log(`   部署目录: ${deployDir}`)
   console.log('   运行实例: wzai（Bot + Human Agent 统一运行时）')
-  console.log(`   模型服务: ${PROVIDERS[meta.provider]?.label || meta.provider}${meta.model ? ` / ${meta.model}` : ''}`)
+  console.log(`   模型服务: ${PROVIDERS[meta.provider]?.label || meta.provider}${meta.model ? ` / ${meta.model}` : ''}（可在后台修改）`)
   if (wizardOptions.apiKey === 'your-api-key') {
-    console.log('   ⚠ API Key 仍是占位符 your-api-key，请编辑配置或在 WebUI 中填写后再开始聊天。')
+    console.log('   ⚠ API Key 仍是占位符 your-api-key，请启动后登录后台或在 WebUI 中填写后再开始聊天。')
     console.log(`     模型配置: ${modelConfigPath(deployDir, LAYOUT.UNIFIED)}`)
   }
-  console.log(`   接入方式: ${meta.adapter}`)
-  const dbPath = path.join(deployDir, 'data', 'wzai.db')
-  if (dbStatus === 'ready') console.log(`   数据库:   ${dbPath}（SQLite 已初始化）`)
-  else if (dbStatus === 'skipped') console.log('   数据库:   已跳过初始化')
-  else console.log(`   数据库:   ${dbPath}（首次 start 时自动初始化）`)
+  console.log(`   接入方式: ${meta.adapter || '后台配置（adapters: {}）'}`)
+  const dbLabel = wizardOptions.dbType === 'postgres'
+    ? 'PostgreSQL'
+    : `SQLite（${wizardOptions.sqlitePath || 'data/wzai.db'}）`
+  console.log(`   数据库:   ${dbLabel}`)
+  if (dbStatus === 'ready') {
+    console.log(`   root 账号: ${wizardOptions.rootUser}（已创建）`)
+  } else {
+    console.log(`   root 账号: ${wizardOptions.rootUser}（未创建）`)
+    console.log('   数据库初始化已跳过：稍后运行 wzai start，或手动执行 wzai core db migrate 与 wzai core auth bootstrap-root 完成初始化。')
+  }
   if (meta.webui) console.log(`   wzai WebUI:     http://127.0.0.1:${meta.botPort}`)
   if (meta.humanWebui) console.log(`   Human Agent UI: http://127.0.0.1:${meta.humanPort}`)
+  console.log('   提示: 模型 / API Key / 接入方式 / 适配器 / Agent 可在启动后登录 WebUI 后台配置。')
   const cli = invocationPrefix(root)
   const target = flags.dir || positionals[0]
   console.log('\n下一步：')
@@ -380,6 +411,8 @@ export async function runDoctor(parsed) {
     const summary = validation.summary
     if (summary?.providerName) console.log(ok(`模型提供方：${summary.providerName} ${summary.baseUrl} / ${summary.model}`))
     if (summary?.apiKey) console.log(ok(`API Key：${maskSecret(summary.apiKey)}`))
+    if (summary?.dbType) console.log(ok(`数据库：${summary.dbType === 'postgres' ? 'PostgreSQL' : 'SQLite'}`))
+    if (summary?.rootUser) console.log(ok(`root 账号：${summary.rootUser}`))
     if (summary?.nickname) console.log(ok(`Bot 昵称：${summary.nickname}`))
     if (root) {
       const res = layout === LAYOUT.LEGACY_CORE
@@ -439,6 +472,8 @@ export async function runConfig(parsed) {
     console.log(`Base URL: ${s.baseUrl || '(未设置)'}`)
     console.log(`模型:     ${s.model || '(未设置)'}`)
     console.log(`API Key:  ${s.apiKeyPlaceholder ? '(占位符 your-api-key，需要填写)' : maskSecret(s.apiKey)}`)
+    if (s.dbType) console.log(`数据库:   ${s.dbType === 'postgres' ? 'PostgreSQL' : 'SQLite'}`)
+    if (s.rootUser) console.log(`root:     ${s.rootUser}`)
     console.log(`昵称:     ${s.nickname || '(未设置)'}`)
     console.log(`文件:`)
     for (const f of s.files) console.log(`  - ${f}`)
@@ -528,10 +563,10 @@ export function printHelp() {
   console.log(`wzai CLI v${CLI_VERSION} — wzai 开箱即用 CLI
 
 用法:
-  wzai init [部署目录] [选项]       交互式向导：生成统一部署目录与配置（默认 .wzai）
+  wzai init [部署目录] [选项]       交互式向导：只问数据库 + root 账号，生成统一部署目录并初始化数据库
   wzai start [部署目录] [选项]      启动 wzai 运行时（未初始化时自动进入向导）
   wzai doctor [部署目录]            检查环境、配置、资源目录与端口
-  wzai config show [部署目录]       查看当前配置摘要（API Key 脱敏）
+  wzai config show [部署目录]       查看当前配置摘要（API Key 脱敏，显示数据库与 root 账号）
   wzai config validate [部署目录]   校验配置文件
   wzai config edit [部署目录]       用系统编辑器打开模型配置
   wzai config path [部署目录]       输出模型配置文件路径
@@ -543,28 +578,46 @@ export function printHelp() {
 统一运行时说明:
   默认启动 wzai Bot + Human Agent（Agent 核心已内嵌），单二进制 bin/wzai。
   高级用法可直接运行 bin/wzai core run 运行原 Agent 核心；旧 bot/core 部署布局仍可被自动识别并启动。
+  wzai init 只询问数据库与 root 管理员账号；模型 / API Key / 接入方式 / 适配器 / Agent 在启动后登录 WebUI 后台配置。
 
-常用 init 选项（非交互开箱）:
-  --yes, -y                     使用默认值，不询问
+常用 init 选项:
+  --yes, -y                     非交互，使用默认值/传入参数
   --dir <目录>                  指定部署目录（等价于位置参数）
+  --db sqlite|postgres          数据库类型（默认 sqlite）
+  --sqlite-path <路径>          SQLite 路径（相对部署目录，默认 data/wzai.db）
+  --db-dsn <DSN>                PostgreSQL DSN，例如 postgres://user:pass@host:5432/wzai?sslmode=disable
+  --db-host/--db-port/--db-user/--db-password/--db-name/--db-sslmode
+                                使用分段参数拼出 PostgreSQL DSN
+  --root-user <名称>            root 管理员用户名（默认 ${DEFAULT_ROOT_USER}）
+  --root-password <密码>        非交互必填：root 管理员密码（不写入配置/日志/meta）
+  --force, -f                   覆盖已有部署配置
+  --skip-db                     跳过数据库初始化与 root 创建（测试/稍后手动初始化）
+                               也可用环境变量 WZAI_SKIP_DB_INIT=1
+
+高级/兼容选项（不再询问，仍可用 flags 覆盖）:
   --provider deepseek|openai|openrouter|siliconflow|ollama|custom
-  --api-key <KEY>               API Key（Ollama/custom 按需）
+  --api-key <KEY>               模型 API Key（占位符 your-api-key；不是 root 密码）
   --model <名称>                模型名称，例如 deepseek-chat
   --base-url <URL>              自定义模型接口地址
   --adapter stdin|onebot11-ws|onebot11-reverse
-  --owner <ID>                  主人/管理员 QQ 号（stdin 模式固定为 stdin）
-  --nickname <昵称>
+                                显式指定时按旧逻辑写入 adapters，默认留空由后台配置
+  --owner <ID> / --nickname <昵称>
   --no-webui / --no-human-webui 关闭对应 WebUI
   --human-port <端口>           Human Agent WebUI 端口（默认 ${DEFAULT_HUMAN_PORT}）
   --bot-port <端口>             wzai WebUI 端口（默认 ${DEFAULT_BOT_PORT}）
-  --force, -f                   覆盖已有部署配置
-  --skip-db                     跳过初始化数据库（首次 start 时自动创建）
+  --ws-host/--ws-port/--ws-token/--ws-path  OneBot 连接参数（配合 --adapter）
 
 示例:
   # npm 全局安装后
   npm install -g @wzai/cli
-  wzai init --yes --provider deepseek --api-key sk-xxx
+  wzai init
+  wzai init --yes --root-user root --root-password 'your-root-password'
   wzai start
+
+  # PostgreSQL
+  wzai init --yes --db postgres --db-host 127.0.0.1 --db-port 5432 \\
+    --db-user wzai --db-password secret --db-name wzai --db-sslmode disable \\
+    --root-password 'your-root-password'
 
   # 或免安装直接运行
   npx @wzai/cli init

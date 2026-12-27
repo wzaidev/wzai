@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  DEPLOY_DIR, DEFAULT_BOT_PORT, DEFAULT_HUMAN_PORT, META_FILE, PLACEHOLDER_API_KEY, PROVIDERS, CLI_VERSION,
+  DEPLOY_DIR, DEFAULT_BOT_PORT, DEFAULT_HUMAN_PORT, DEFAULT_ROOT_USER, DEFAULT_SQLITE_PATH, META_FILE,
+  PLACEHOLDER_API_KEY, PROVIDERS, CLI_VERSION,
 } from './constants.mjs'
 import {
   copyTree, dirExists, ensureDir, fileExists, readText, templatePath, tomlString, writeText, yamlString,
@@ -71,6 +72,15 @@ export function patchBotConfig(template, options) {
   }
   text = replaceTomlSectionLine(text, 'http', 'host', tomlString(options.host || '127.0.0.1'))
   text = replaceTomlSectionLine(text, 'http', 'port', String(options.humanPort || DEFAULT_HUMAN_PORT))
+  if (options.database) {
+    const db = options.database
+    const dbType = db.type === 'postgres' ? 'postgres' : 'sqlite'
+    text = replaceTomlSectionLine(text, 'database', 'type', tomlString(dbType))
+    text = replaceTomlSectionLine(text, 'database', 'dsn', tomlString(dbType === 'postgres' ? db.dsn || '' : ''))
+    if (dbType === 'sqlite') {
+      text = replaceTomlSectionLine(text, 'database', 'sqlite_path', tomlString(db.sqlitePath || DEFAULT_SQLITE_PATH))
+    }
+  }
   return `${text.replace(/\s+$/, '')}\n`
 }
 
@@ -148,14 +158,20 @@ ${[
 }
 
 export function renderWzaiYaml(options) {
-  const adapter = normalizeAdapter(options.adapter)
-  const owners = Array.isArray(options.owners) && options.owners.length > 0 ? options.owners : [options.owner || 'stdin']
+  const adapter = options.adapter ? normalizeAdapter(options.adapter) : ''
+  if (options.adapter && !adapter) throw new Error(`不支持的适配器：${options.adapter}`)
+  const owners = Array.isArray(options.owners) && options.owners.length > 0
+    ? options.owners
+    : (options.owner ? [options.owner] : [])
+  const listBlock = (key, items) => (
+    items.length > 0
+      ? [`${key}:`, ...items.map((id) => `  - ${yamlString(id)}`)]
+      : [`${key}: []`]
+  )
   const lines = [
     'prefix: "."',
-    'owners:',
-    ...owners.map((id) => `  - ${yamlString(id)}`),
-    'admins:',
-    ...(options.admins || []).map((id) => `  - ${yamlString(id)}`),
+    ...listBlock('owners', owners),
+    ...listBlock('admins', options.admins || []),
     'plugins:',
     '  - system',
     '  - help',
@@ -164,25 +180,30 @@ export function renderWzaiYaml(options) {
     'external_dir: plugins_ext',
     'log_level: info',
     'dedup: true',
-    'adapters:',
   ]
-  if (adapter === 'onebot11-ws' || adapter === 'onebot11-reverse') {
-    const protocol = adapter === 'onebot11-reverse' ? 'ws-reverse' : 'ws'
-    const host = options.wsHost || (protocol === 'ws-reverse' ? '127.0.0.1' : '127.0.0.1')
-    const port = Number(options.wsPort || (protocol === 'ws-reverse' ? 3001 : 3001))
-    lines.push(
-      '  onebotv11:',
-      '    instances:',
-      `      - name: ${yamlString(options.instanceName || 'main')}`,
-      `        protocol: ${yamlString(protocol)}`,
-      `        host: ${yamlString(host)}`,
-      `        port: ${port}`,
-    )
-    if (protocol === 'ws-reverse') lines.push(`        path: ${yamlString(options.wsPath || '/onebot')}`)
-    if (options.wsToken) lines.push(`        token: ${yamlString(options.wsToken)}`)
-    lines.push('        reconnect: true', '        reconnect_interval: 3000')
+  if (!adapter) {
+    // 默认不预置任何适配器，接入方式（stdin/OneBot 等）在后台配置。
+    lines.push('adapters: {}')
   } else {
-    lines.push('  stdin: {}')
+    lines.push('adapters:')
+    if (adapter === 'onebot11-ws' || adapter === 'onebot11-reverse') {
+      const protocol = adapter === 'onebot11-reverse' ? 'ws-reverse' : 'ws'
+      const host = options.wsHost || '127.0.0.1'
+      const port = Number(options.wsPort || 3001)
+      lines.push(
+        '  onebotv11:',
+        '    instances:',
+        `      - name: ${yamlString(options.instanceName || 'main')}`,
+        `        protocol: ${yamlString(protocol)}`,
+        `        host: ${yamlString(host)}`,
+        `        port: ${port}`,
+      )
+      if (protocol === 'ws-reverse') lines.push(`        path: ${yamlString(options.wsPath || '/onebot')}`)
+      if (options.wsToken) lines.push(`        token: ${yamlString(options.wsToken)}`)
+      lines.push('        reconnect: true', '        reconnect_interval: 3000')
+    } else {
+      lines.push('  stdin: {}')
+    }
   }
   lines.push('plugin_configs:')
   if (options.webui) {
@@ -194,8 +215,10 @@ export function renderWzaiYaml(options) {
   } else {
     lines.push('  webui:', '    enabled: false')
   }
-  const operatorPlatform = adapter === 'stdin' ? 'stdin' : 'onebotv11'
-  const operatorId = adapter === 'stdin' ? 'stdin' : options.owner || '123456789'
+  const operators = []
+  if (adapter === 'stdin') operators.push('stdin:stdin')
+  else if (adapter) operators.push(`onebotv11:${options.owner || '123456789'}`)
+  else if (options.owner) operators.push(`onebotv11:${options.owner}`)
   lines.push(
     '  human:',
     '    enabled: true',
@@ -205,16 +228,19 @@ export function renderWzaiYaml(options) {
     '    fetch_images: true',
     '    max_image_bytes: 8388608',
     '    dynamic_delay_enabled: true',
-    '    operators:',
-    `      - ${yamlString(`${operatorPlatform}:${operatorId}`)}`,
   )
+  if (operators.length > 0) {
+    lines.push('    operators:', ...operators.map((op) => `      - ${yamlString(op)}`))
+  } else {
+    lines.push('    operators: []')
+  }
   return `${lines.join('\n')}\n`
 }
 
 /** Generate a complete unified deployment directory from templates. */
 export function generateProject(root, deployDir, options) {
-  const adapter = normalizeAdapter(options.adapter || 'stdin')
-  if (!adapter) throw new Error(`不支持的适配器：${options.adapter}`)
+  const adapter = options.adapter ? normalizeAdapter(options.adapter) : ''
+  if (options.adapter && !adapter) throw new Error(`不支持的适配器：${options.adapter}`)
 
   const tplBot = templatePath(root, 'wzai', 'bot_config.toml')
   if (!fileExists(tplBot)) throw new Error(`缺少配置模板：${tplBot}`)
@@ -225,6 +251,10 @@ export function generateProject(root, deployDir, options) {
   const humanWebui = options.humanWebui !== false
   const webui = options.webui !== false
   const nickname = options.nickname || '小助手'
+  const dbType = options.dbType === 'postgres' ? 'postgres' : 'sqlite'
+  const sqlitePath = options.sqlitePath || DEFAULT_SQLITE_PATH
+  const dbDsn = dbType === 'postgres' ? (options.dbDsn || '') : ''
+  const rootUser = options.rootUser || DEFAULT_ROOT_USER
 
   const yaml = renderWzaiYaml({
     ...options, adapter, nickname, webui, humanWebui, botPort, owner: options.owner,
@@ -234,10 +264,11 @@ export function generateProject(root, deployDir, options) {
   copyTree(templatePath(root, 'wzai', 'config', 'core'), path.join(deployDir, 'config', 'core'))
   writeText(path.join(deployDir, 'config', 'bot_config.toml'), patchBotConfig(readText(tplBot), {
     nickname,
-    platform: adapter === 'stdin' ? 'stdin' : 'onebotv11',
+    platform: adapter === 'stdin' ? 'stdin' : adapter ? 'onebotv11' : '',
     qqAccount: options.qqAccount || '',
     host: '127.0.0.1',
     humanPort,
+    database: { type: dbType, dsn: dbDsn, sqlitePath },
   }))
   writeText(path.join(deployDir, 'config', 'model_config.toml'), renderModelConfig({
     ...options, provider: options.provider, model: options.model, baseUrl: options.baseUrl, apiKey: options.apiKey,
@@ -246,18 +277,22 @@ export function generateProject(root, deployDir, options) {
     ensureDir(path.join(deployDir, d))
   }
 
+  // 元数据只记录非敏感信息：不保存 DSN、数据库密码、API Key 或 root 密码。
   const meta = {
     schema: 2,
     cliVersion: CLI_VERSION,
     mode: 'wzai',
     provider: options.provider || 'deepseek',
     model: options.model || PROVIDERS[options.provider || 'deepseek']?.model || '',
-    adapter,
+    adapter: adapter || '',
     owner: options.owner || '',
     webui,
     humanWebui,
     botPort,
     humanPort,
+    dbType,
+    ...(dbType === 'sqlite' ? { sqlitePath } : {}),
+    rootUser,
     createdAt: new Date().toISOString(),
   }
   writeText(path.join(deployDir, META_FILE), `${JSON.stringify(meta, null, 2)}\n`)
@@ -352,6 +387,8 @@ export function readConfigSummary(deployDir) {
     nickname: '',
     botPort: DEFAULT_BOT_PORT,
     humanPort: DEFAULT_HUMAN_PORT,
+    dbType: '',
+    rootUser: '',
   }
   if (!layout) return summary
   const mPath = modelConfigPath(deployDir, layout)
@@ -379,6 +416,13 @@ export function readConfigSummary(deployDir) {
     const httpSection = text.split(/^\[http\]\s*$/m)[1]?.split(/^\[/m)[0] || ''
     const port = httpSection.match(/^\s*port\s*=\s*(\d+)/m)
     if (port) summary.humanPort = Number(port[1])
+    const dbSection = text.split(/^\[database\]\s*$/m)[1]?.split(/^\[/m)[0] || ''
+    const dbType = dbSection.match(/^\s*type\s*=\s*["']([^"']*)["']/m)
+    if (dbType) summary.dbType = dbType[1]
+  }
+  if (summary.meta) {
+    if (summary.meta.dbType) summary.dbType = summary.meta.dbType
+    if (summary.meta.rootUser) summary.rootUser = summary.meta.rootUser
   }
   const yamlPath = path.join(deployDir, 'wzai.yaml')
   if (layout !== LAYOUT.LEGACY_CORE && fileExists(yamlPath)) {

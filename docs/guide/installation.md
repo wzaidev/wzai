@@ -18,7 +18,7 @@ npx @wzai/cli start
 - 只需要 **Node.js 18+**，CLI 零运行时依赖；
 - npm 包装自带配置模板（`templates/`）与 prompts / locales 资源，可在任意目录执行；
 - 首次 `wzai init` / `wzai start` 会自动从 [GitHub Releases](https://github.com/wzaidev/wzai/releases) 下载与 CLI 版本匹配的预编译运行时（单一二进制 `bin/wzai`），缓存到 `~/.wzai/runtime/<version>/<platform>-<arch>/`，**不需要安装 Go**；
-- `wzai init` 只询问模型服务商、API Key 与接入方式（OneBot 再问管理员 QQ），并初始化 SQLite 数据库 `data/wzai.db`（可用 `--skip-db` 跳过）；
+- `wzai init` 只询问数据库（SQLite 默认 `data/wzai.db`，或 PostgreSQL DSN/分段连接参数）与 root 管理员账号（用户名默认 `root` + 必填密码）；模型 / API Key / 接入方式（适配器）/ Agent 在启动后登录 WebUI 后台配置。随后自动执行 `wzai core db migrate` 初始化数据库并执行 `wzai core auth bootstrap-root --username <name> --password-stdin` 创建 root 账号（`--skip-db` 或 `WZAI_SKIP_DB_INIT=1` 可跳过）；
 - 支持 Windows / Linux / macOS 的 amd64 与 arm64。
 
 ## 方式二：从源码使用
@@ -56,7 +56,8 @@ npm start
 
 ```powershell
 cd wzai-v1.0.0-windows-amd64
-node cli\bin\wzai.mjs init --yes --provider deepseek --api-key sk-xxx
+node cli\bin\wzai.mjs init
+# 或非交互：node cli\bin\wzai.mjs init --yes --root-password "你的root密码"
 node cli\bin\wzai.mjs start
 ```
 
@@ -81,4 +82,6 @@ node cli\bin\wzai.mjs start
 | `WZAI_DEPLOY_DIR` | 默认部署目录（当前目录下 `.wzai/`） |
 | `WZAI_RESOURCE_DIR` | 覆盖 prompts / locales 资源目录（CLI 启动时会自动指向正确位置） |
 | `WZAI_INSTANCE_DIR` | 覆盖 Agent 实例数据目录（仅旧 core 布局由 CLI 注入） |
+| `WZAI_SKIP_DB_INIT` | 设为 `1` 时 `wzai init` 跳过运行时准备、数据库迁移与 root 创建（测试用） |
+| `WZAI_DB_TYPE` / `WZAI_DATABASE_URL` | 运行时覆盖 `[database]` 的 `type` / `dsn` |
 | `EDITOR` / `VISUAL` | `wzai config edit` 使用的编辑器 |

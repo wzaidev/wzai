@@ -20,15 +20,14 @@ npm install -g @wzai/cli
 wzai init
 ```
 
-向导只询问必要选项：
+向导只询问两项：
 
-1. **模型服务商**：DeepSeek / OpenAI / OpenRouter / SiliconFlow / Ollama（本地）/ 自定义（自定义时再询问 Base URL 与模型名）；
-2. **API Key**（Ollama 无需填写，其他服务商可留空稍后在配置文件中填写）；
-3. **消息接入方式**：本地控制台 `stdin`、OneBot v11 正向 WS、反向 WS（OneBot 模式再询问管理员 QQ）。
+1. **数据库**：SQLite（默认，路径 `data/wzai.db`，可直接回车）或 PostgreSQL（输入 DSN，或逐项填写 host/port/user/password/dbname/sslmode 后自动拼成 `postgres://...` DSN）；
+2. **root 管理员账号**：用户名（默认 `root`）与必填密码。密码不会写入配置、日志或 meta，只通过 stdin 传给 `core auth bootstrap-root` 创建账号。
 
-昵称、端口、WebUI、OneBot WS 地址/令牌等全部使用默认值，可通过 `wzai init --help` 中的高级参数覆盖。
+模型服务商、API Key、模型、消息接入方式（适配器）、Agent 参数、昵称、端口、WebUI、OneBot 连接参数都不再询问，统一使用默认值，启动后登录 WebUI 后台配置即可。兼容 flags（`--provider`、`--api-key`、`--adapter` 等）仍可用，详见 `wzai init --help`。
 
-完成后会在当前目录的 `.wzai/` 生成一套统一部署目录（`wzai.yaml`、`config/bot_config.toml`、`config/model_config.toml`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`），并准备好运行时、初始化 SQLite 数据库 `data/wzai.db`。如果暂时跳过（`--skip-db`）或运行时尚未就绪，数据库会在首次 `wzai start` 时自动创建。
+完成后会在当前目录的 `.wzai/` 生成一套统一部署目录（`wzai.yaml`、`config/bot_config.toml`、含 `[database]` 段、`config/model_config.toml` 占位配置、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`），不再生成 `human/config` 或 `config/chat`。随后会自动准备运行时、执行 `wzai core db migrate` 初始化数据库，并执行 `wzai core auth bootstrap-root --username <用户名> --password-stdin` 创建 root 账号。如果使用 `--skip-db` 或环境变量 `WZAI_SKIP_DB_INIT=1`，会跳过数据库与 root 初始化，稍后运行 `wzai start` 或手动执行上述命令即可；初始化失败时已生成的配置会保留，修复后重试 `wzai start` 或 `wzai init --force`。
 
 ## 2. 启动
 
@@ -39,31 +38,31 @@ wzai start
 - npm 安装版：首次 `init`/`start` 按需从 GitHub Releases 下载对应版本的 `bin/wzai` 到 `~/.wzai/runtime/`；
 - 源码仓库：首次启动会自动执行 `go build` 编译 `wzai/cmd/wzai` 到 `bin/wzai(.exe)`（约数秒，需要 Go 1.26+）；
 - 默认启动 wzai Bot + Human Agent：wzai 框架 WebUI 默认 `http://127.0.0.1:8080`，Human Agent WebUI 默认 `http://127.0.0.1:8010`；
-- `stdin` 模式：直接在终端输入消息回车即可与 Bot 对话，`Ctrl+C` 退出；
-- OneBot v11 模式：按向导提示先在 NapCat / Lagrange 中配置对应 WS 地址与端口。
+- 使用 `init` 中填写的 root 用户名与密码登录 wzai WebUI 后台，配置模型服务商 / API Key / 模型、消息接入方式与适配器、Agent 等；
+- 若显式使用 `--adapter stdin` 预置了控制台接入，可直接在终端输入消息回车与 Bot 对话，`Ctrl+C` 退出；
+- 若显式使用 `--adapter onebot11-ws|onebot11-reverse`，按提示在 NapCat / Lagrange 中配置对应 WS 地址与端口；默认 `adapters: {}` 时在后台添加适配器。
 
 ## 3. 非交互初始化（一键脚本/CI/分享给朋友）
 
 ```bash
+# 默认 SQLite + root 账号（root 密码必填，仅通过参数/stdin 传递）
+wzai init --yes --root-user root --root-password '你的root密码'
+
+# PostgreSQL：分段参数拼出 DSN
+wzai init --yes --db postgres \
+  --db-host 127.0.0.1 --db-port 5432 --db-user wzai \
+  --db-password '数据库密码' --db-name wzai --db-sslmode disable \
+  --root-password '你的root密码'
+
+# 也可以直接传 DSN
 wzai init --yes \
-  --provider deepseek \
-  --api-key sk-你的Key \
-  --model deepseek-chat \
-  --adapter stdin \
-  --nickname 小助手
+  --db-dsn 'postgres://wzai:数据库密码@127.0.0.1:5432/wzai?sslmode=disable' \
+  --root-password '你的root密码'
 
 wzai start
 ```
 
-其他服务商示例：
-
-```bash
-# Ollama 本地模型（无需 API Key）
-wzai init --yes --provider ollama --model qwen2.5:7b
-
-# OpenAI
-wzai init --yes --provider openai --api-key sk-xxx --model gpt-4o-mini
-```
+> `--api-key` 是模型占位配置的兼容参数，不会当作 root 密码。`--skip-db` 或 `WZAI_SKIP_DB_INIT=1` 可跳过数据库迁移与 root 创建（测试用，稍后运行 `wzai start`）。
 
 ## 4. 检查配置
 
@@ -87,7 +86,7 @@ wzai config validate
 
   该命令会用 `$EDITOR`（Windows 默认记事本）打开 `model_config.toml`，修改 `api_key`、`base_url`、模型名称后保存，运行中的服务支持热重载。
 
-- 重新运行完整向导：
+- 重新运行初始化向导（只问数据库 + root 账号）：
 
   ```bash
   wzai config wizard
@@ -100,11 +99,13 @@ wzai config validate
 
 ## 常见首次使用问题
 
-**启动后没有回复？** 先运行 `wzai doctor`，确认 API Key 不是占位符 `your-api-key`；再查看模型服务商是否可访问。
+**启动后没有回复？** 先运行 `wzai doctor`，确认已登录后台填写模型与 API Key（默认 `model_config.toml` 的 API Key 是占位符 `your-api-key`）；再查看模型服务商是否可访问。
 
-**端口被占用？** 重新执行 `wzai init --force` 并指定 `--human-port 8011 --bot-port 8081`，或者直接编辑配置。
+**登录后台失败 / 无法登录？** 确认 `init` 时已填写 root 用户名与密码，且数据库初始化成功；若当时用了 `--skip-db`，请重新运行 `wzai start` 或在部署目录执行 `bin/wzai core db migrate` 与 `bin/wzai core auth bootstrap-root --username <root> --password-stdin`。
 
-**控制台里管理员命令没反应？** `stdin` 模式用户 ID 固定为 `stdin`，向导已默认把 `stdin` 设为 owner；如果手动改过 `wzai.yaml`，请确认 `owners` 包含 `stdin`。
+**端口被占用？** 重新执行 `wzai init --force --root-password '...'` 并指定 `--human-port 8011 --bot-port 8081`，或者直接编辑配置。
+
+**控制台里管理员命令没反应？** 显式使用 `--adapter stdin` 时用户 ID 固定为 `stdin`，向导会把 `stdin` 设为 owner 与 operator；如果手动改过 `wzai.yaml`，请确认 `owners` 包含 `stdin`。
 
 **npm 安装版首次启动下载运行时失败？** 检查 GitHub Releases 是否可以访问（或代理设置），也可以直接从 [Releases](https://github.com/wzaidev/wzai/releases) 下载对应平台压缩包使用。
 

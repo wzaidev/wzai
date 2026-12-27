@@ -14,7 +14,7 @@
 | `wzai start`（默认） | 启动 wzai Bot + Human Agent（Agent 核心已内嵌） | wzai WebUI `127.0.0.1:8080`（可关）<br>Human Agent WebUI `127.0.0.1:8010`（可关） |
 | `bin/wzai core run` | 高级用法：直接运行原 Agent 核心 | Agent WebUI `127.0.0.1:8010` |
 
-`wzai init` 不再询问运行模式，只生成一套统一部署目录；`wzai start` 始终通过 `bin/wzai` 启动。旧版 bot / core 部署布局仍可被 CLI 自动识别并兼容启动，但不再是独立的初始化模式。
+`wzai init` 只询问数据库（SQLite / PostgreSQL）与 root 管理员账号，只生成一套统一部署目录，并初始化数据库、创建 root 账号；模型服务商 / API Key / 接入方式（适配器）/ Agent 等在启动后登录 WebUI 后台配置。`wzai start` 始终通过 `bin/wzai` 启动。旧版 bot / core 部署布局仍可被 CLI 自动识别并兼容启动，但不再是独立的初始化模式。
 
 ## 为什么需要 CLI
 
@@ -22,10 +22,10 @@
 
 现在统一由 `wzai` CLI 负责：
 
-1. **`wzai init`**：开箱向导，按问题生成统一部署目录与全部必需配置；
+1. **`wzai init`**：开箱向导，只问数据库与 root 账号，生成统一部署目录与配置，执行 `core db migrate` 与 `core auth bootstrap-root`；
 2. **`wzai start`**：按需自动编译 `bin/wzai` 并启动，自动设置 `WZAI_RESOURCE_DIR`；
 3. **`wzai doctor`**：检查环境、配置文件、资源目录、端口；
-4. **`wzai config`**：查看（API Key 脱敏）、校验、编辑配置；
+4. **`wzai config`**：查看（API Key 脱敏，显示数据库类型与 root 账号）、校验、编辑配置；
 5. **`wzai build`**：手动编译 `bin/wzai`，可选构建前端。
 
 ## 下一步

@@ -43,6 +43,7 @@
 | `[personality]` | 人格、行为风格、回复风格 |
 | `[chat]` | 上下文窗口、回复时机、压缩摘要上限 |
 | `[http]` | Human Agent WebUI 监听地址（默认 `127.0.0.1:8010`） |
+| `[database]` | 数据库类型 `sqlite` / `postgres`、`dsn`、`sqlite_path` 与连接池默认值（`init` 只询问数据库与 root 账号，PostgreSQL DSN 含密码时仅保存在本地配置） |
 | `[agent]` | ACP 外接 Agent / 实验性外接 Planner 配置 |
 | `[computer]` | 电脑沙盒工具（默认关闭）与 allowlist |
 | `[approval]` | 命令审批模式（`ask` / `yolo` / `allowlist` / `deny`） |
@@ -58,7 +59,7 @@
 | `plugins` | 启用的内置插件（`system`、`help`、`human` 等） |
 | `plugins_dir` / `external_dir` | 插件与外部动态库目录 |
 | `dedup` | 跨适配器/账号去重 |
-| `adapters` | 适配器实例配置（`stdin`、`onebotv11` 等） |
+| `adapters` | 适配器实例配置（`stdin`、`onebotv11` 等）；`init` 默认 `{}`，由后台配置或显式 `--adapter` 预置 |
 | `plugin_configs.webui` | wzai WebUI 开关与监听地址（默认 `:8080`） |
 | `plugin_configs.human` | Human Agent 常驻插件配置：实例目录（默认 `"."`）、WebUI、限流/触发、管理员 operators；不可通过 `enabled: false` 关闭，也不支持热卸载/重载 |
 
@@ -70,6 +71,8 @@
 | `WZAI_RESOURCE_DIR` | prompts / locales 资源目录 |
 | `WZAI_REPO_ROOT` | CLI 项目根目录 |
 | `WZAI_DEPLOY_DIR` | CLI 默认部署目录 |
+| `WZAI_SKIP_DB_INIT` | 设为 `1` 时 `wzai init` 跳过运行时准备、数据库迁移与 root 创建（测试用） |
+| `WZAI_DB_TYPE` / `WZAI_DATABASE_URL` | 运行时覆盖 `[database]` 的 `type` / `dsn` |
 | `WZAI_DEBUG` | CLI 出错时打印堆栈 |
 
 > 更完整的历史字段与兼容说明可参考各配置文件内的注释；`wzai init` 生成的模板会随仓库一起维护。

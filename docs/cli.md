@@ -16,39 +16,66 @@ npm 包发布在 [`@wzai/cli`](https://www.npmjs.com/package/@wzai/cli)（`@wzai
 
 ## `wzai init`（别名 `onboard`）
 
-交互式生成统一部署目录，只询问必要选项：模型服务商、API Key、消息接入方式（OneBot 再问管理员 QQ）；其余使用默认值。生成配置后会准备运行时并初始化 SQLite 数据库 `data/wzai.db`（可用 `--skip-db` 跳过，首次 `start` 时自动创建）：
+交互式生成统一部署目录，只询问两项：**数据库**（SQLite 默认 `data/wzai.db`，或 PostgreSQL）与 **root 管理员账号**（用户名默认 `root` + 必填密码）。模型服务商、API Key、模型、接入方式、适配器与 Agent 参数不再询问，使用占位/默认值，启动后登录 WebUI 后台配置即可。
 
 ```bash
 wzai init [部署目录]
 ```
 
-默认部署目录为 `.wzai/`（在仓库根）或当前目录下的 `.wzai/`。CLI 不再询问 bot / core 运行模式，只生成一套统一布局：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`）、`config/bot_config.toml`、`config/model_config.toml`、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`。
+默认部署目录为 `.wzai/`（在仓库根）或当前目录下的 `.wzai/`。CLI 只生成一套统一布局：`wzai.yaml`（`plugin_configs.human.instance_dir: "."`，默认 `adapters: {}`）、`config/bot_config.toml`（含 `[database]` 段）、`config/model_config.toml`（默认 DeepSeek + 占位 `your-api-key`）、`config/core/access-control.json`、`data/`、`logs/`、`plugins/`、`plugins_ext/`；不再生成 `human/config`、`config/chat`。`.wzai-meta.json`（schema 2）只记录 `dbType`、`rootUser` 等非敏感信息。
 
-非交互模式（`--yes` 或非 TTY 环境）：
+生成配置后，`init` 会准备运行时并依次执行：
+
+1. `wzai core db migrate`（在部署目录 cwd、`WZAI_INSTANCE_DIR=<部署目录>`）初始化/迁移数据库；
+2. `wzai core auth bootstrap-root --username <rootUser> --password-stdin`（root 密码仅通过 stdin 传入，不写入配置/日志/meta）创建 root 账号。
+
+任一步失败会非 0 退出并保留已生成的配置，修复后重试 `wzai start` 或 `wzai init --force`。`--skip-db` 或环境变量 `WZAI_SKIP_DB_INIT=1` 跳过运行时准备与上述两步（测试或稍后手动初始化）。
+
+非交互模式（`--yes` 或非 TTY 环境）必须提供 `--root-password`：
 
 ```bash
-wzai init --yes --provider deepseek --api-key sk-xxx --model deepseek-chat
+# 默认 SQLite
+wzai init --yes --root-user root --root-password 'your-root-password'
+
+# PostgreSQL：分段参数拼 DSN
+wzai init --yes --db postgres \
+  --db-host 127.0.0.1 --db-port 5432 --db-user wzai \
+  --db-password 'db-password' --db-name wzai --db-sslmode disable \
+  --root-password 'your-root-password'
+
+# 或直接传 DSN
+wzai init --yes --db-dsn 'postgres://wzai:db-password@127.0.0.1:5432/wzai?sslmode=disable' \
+  --root-password 'your-root-password'
 ```
 
-常用选项：
+数据库与账号选项：
 
 | 选项 | 说明 |
 | --- | --- |
 | `--dir <目录>` | 指定部署目录（等价于位置参数） |
+| `--db sqlite\|postgres` | 数据库类型（默认 `sqlite`） |
+| `--sqlite-path <路径>` | SQLite 路径（相对部署目录，默认 `data/wzai.db`） |
+| `--db-dsn <DSN>` | PostgreSQL DSN（会写入配置的 `[database].dsn`，请勿提交到仓库） |
+| `--db-host` / `--db-port` / `--db-user` / `--db-password` / `--db-name` / `--db-sslmode` | PostgreSQL 分段连接参数，自动拼出 `postgres://...` DSN |
+| `--root-user <名称>` | root 管理员用户名（默认 `root`） |
+| `--root-password <密码>` | 非交互必填：root 管理员密码（不写入配置/日志/meta） |
+| `--force`, `-f` | 覆盖已有部署配置 |
+| `--skip-db` | 跳过运行时准备、数据库迁移与 root 创建（测试用，稍后运行 `wzai start` 或手动初始化） |
+| `--yes`, `-y` | 非交互，使用默认值/给定选项 |
+
+高级/兼容选项（不再询问，仍可用 flags 覆盖）：
+
+| 选项 | 说明 |
+| --- | --- |
 | `--provider` | `deepseek` / `openai` / `openrouter` / `siliconflow` / `ollama` / `custom` |
-| `--api-key <KEY>` | 模型服务 API Key（Ollama 可省略） |
+| `--api-key <KEY>` | 模型服务 API Key（默认占位符 `your-api-key`；不是 root 密码） |
 | `--model <模型>` | 模型名称 |
 | `--base-url <URL>` | 覆盖服务商默认 Base URL |
-| `--adapter` | `stdin` / `onebot11-ws` / `onebot11-reverse` |
-| `--owner <ID>` | 主人/管理员 QQ（stdin 模式固定为 `stdin`） |
-| `--nickname <昵称>` | Bot 昵称 |
-| `--ws-host` / `--ws-port` / `--ws-token` / `--ws-path` | OneBot v11 连接参数 |
-| `--human-port <端口>` | Human Agent WebUI 端口（默认 8010） |
-| `--bot-port <端口>` | wzai WebUI 端口（默认 8080） |
+| `--adapter` | `stdin` / `onebot11-ws` / `onebot11-reverse`；默认留空不生成适配器，由后台配置 |
+| `--owner <ID>` / `--nickname <昵称>` | 主人/管理员 QQ（stdin 固定 `stdin`）/ Bot 昵称 |
+| `--ws-host` / `--ws-port` / `--ws-token` / `--ws-path` | OneBot v11 连接参数（配合 `--adapter`） |
+| `--human-port <端口>` / `--bot-port <端口>` | Human Agent WebUI（默认 8010）/ wzai WebUI（默认 8080） |
 | `--no-webui` / `--no-human-webui` | 关闭对应 WebUI |
-| `--force`, `-f` | 覆盖已有部署配置 |
-| `--skip-db` | 跳过初始化数据库（首次 `start` 时自动创建） |
-| `--yes`, `-y` | 全部使用默认值/给定选项，不进入交互提问 |
 
 > 旧的 `--mode bot|core` 参数已移除；为兼容旧脚本，传入 `--mode core` 等值不会报错，但仍生成同一套统一布局。
 
@@ -85,14 +112,14 @@ wzai doctor [部署目录]
 ## `wzai config`
 
 ```bash
-wzai config show [部署目录]       # 配置摘要（API Key 脱敏）
+wzai config show [部署目录]       # 配置摘要（API Key 脱敏；显示数据库类型与 root 账号）
 wzai config validate [部署目录]   # 校验配置
 wzai config edit [部署目录]       # 用编辑器打开 model_config.toml
 wzai config path [部署目录]       # 输出 model_config.toml 路径
 wzai config wizard [部署目录]     # 重新运行配置向导
 ```
 
-`config` 会自动识别统一布局与旧 bot / core 布局，读取对应的 `config/` 或 `human/config/` 文件。
+`config` 会自动识别统一布局与旧 bot / core 布局，读取对应的 `config/` 或 `human/config/` 文件。`config show` 只展示非敏感信息（提供方、脱敏后的 API Key、数据库类型 SQLite/PostgreSQL、root 用户名），不会打印 DSN、数据库密码或 root 密码。
 
 ## `wzai build`
 

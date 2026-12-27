@@ -19,9 +19,11 @@ wzai doctor
 
 ```bash
 wzai init
-# 或直接使用预置参数
-wzai init --yes --provider deepseek --api-key sk-xxx
+# 或直接使用预置参数（root 密码非交互必填）
+wzai init --yes --root-password '你的root密码'
 ```
+
+模型 / API Key / 接入方式 / 适配器在启动后登录 WebUI 后台配置；如使用兼容参数 `--provider/--api-key/--adapter` 仍会按旧逻辑写入配置。
 
 ## 模型不回复 / 报 401、模型不存在
 
@@ -45,8 +47,10 @@ ollama pull qwen2.5:7b
 修改方式：
 
 ```bash
-wzai init --force --human-port 8011 --bot-port 8081
+wzai init --force --root-password '你的root密码' --human-port 8011 --bot-port 8081
 ```
+
+> 覆盖初始化会重新生成配置并执行数据库迁移与 `core auth bootstrap-root`；root 密码通过 stdin 传入，不写入配置或 meta。如只想修改端口，也可直接编辑配置文件。
 
 或直接编辑 `wzai.yaml` 的 `plugin_configs.webui.addr` 与 `config/bot_config.toml` 的 `[http] port`（旧 bot 布局位于 `human/config/bot_config.toml`）。
 
@@ -59,10 +63,17 @@ owners:
   - "stdin"
 ```
 
-向导在 `--adapter stdin` 模式下会自动这样配置。
+默认 `init` 不再预置适配器（`adapters: {}`），可在 WebUI 后台添加；显式传 `--adapter stdin` 时向导会自动这样配置。
+
+## 无法登录后台 / 数据库初始化失败
+
+- 正常 `wzai init` 会依次执行 `wzai core db migrate` 与 `wzai core auth bootstrap-root --username <rootUser> --password-stdin` 创建 root 账号；失败时会非 0 退出但保留已生成的配置，修复后重试 `wzai start` 或 `wzai init --force`。
+- 若初始化时使用了 `--skip-db` 或 `WZAI_SKIP_DB_INIT=1`，数据库与 root 账号尚未创建：在部署目录执行 `bin/wzai core db migrate`，再执行 `bin/wzai core auth bootstrap-root --username root --password-stdin`（交互输入密码），或直接重新运行 `wzai init --force`。
+- PostgreSQL 请确认 `config/bot_config.toml` 的 `[database] type = "postgres"` 与 `dsn` 正确（也支持 `WZAI_DATABASE_URL` / `WZAI_DB_TYPE` 覆盖）；`wzai config show` 只显示数据库类型，不会打印 DSN 密码。
 
 ## OneBot v11 连不上
 
+- 默认 `adapters: {}`，需在 wzai WebUI 后台配置接入方式；兼容参数 `--adapter onebot11-ws|onebot11-reverse` 可按旧逻辑预置。
 - 正向 WS（`protocol: ws`）：wzai 会主动连接 `host:port`，请确认 NapCat / Lagrange 已开启正向 WS 服务且 token 一致；
 - 反向 WS（`protocol: ws-reverse`）：wzai 在本机监听配置端口（默认 3001，路径 `/onebot`），请在 OneBot 实现里填写对应反向 WS 地址。
 
@@ -93,7 +104,7 @@ npm run build
 
 ```bash
 # 示例：自定义部署目录
-wzai init --force --dir ./my-wzai
+wzai init --force --dir ./my-wzai --root-password '你的root密码'
 ```
 
 ## npm 安装版首次启动下载运行时失败

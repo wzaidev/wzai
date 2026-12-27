@@ -20,7 +20,7 @@ hero:
 features:
   - icon: 🧭
     title: 开箱即用向导
-    details: 交互式选择模型服务商与接入方式，自动生成统一部署目录，不再手写一长串 TOML/YAML。
+    details: 只问数据库（SQLite / PostgreSQL）与 root 管理员账号，自动生成统一部署目录并初始化数据库，不再手写一长串 TOML/YAML。
   - icon: 🤖
     title: 单一运行时
     details: 单个 wzai 二进制默认启动 wzai Bot + Human Agent，Agent 核心已内嵌；需要时也可用 wzai core run 直接运行核心。
@@ -46,23 +46,28 @@ features:
 # npm 包名：@wzai/cli，零运行时依赖
 npm install -g @wzai/cli
 
-# 交互向导：生成 .wzai/ 统一部署目录
+# 交互向导：只问数据库与 root 账号，生成 .wzai/、初始化数据库并创建 root
 wzai init
 
 # 启动（首次自动下载对应版本的预编译运行时，无需 Go）
+# 模型 / API Key / 接入方式 / 适配器启动后登录 WebUI 后台配置
 wzai start
 ```
 
 ```bash [非交互一行初始化]
 wzai init --yes \
-  --provider deepseek --api-key sk-你的Key \
-  --adapter stdin --nickname 小助手
+  --root-user root --root-password '你的root密码'
+
+# 或 PostgreSQL
+# wzai init --yes --db postgres --db-host 127.0.0.1 --db-port 5432 \
+#   --db-user wzai --db-password '数据库密码' --db-name wzai --db-sslmode disable \
+#   --root-password '你的root密码'
 
 wzai start
 ```
 
 ```bash [从源码仓库]
-# 向导会询问几个问题并生成 .wzai/
+# 向导会询问数据库与 root 账号并生成 .wzai/
 npm run wzai -- init
 
 # 启动（首次自动编译 wzai 到 bin/wzai，需要 Go 1.26+）
