@@ -329,10 +329,26 @@ func dataKeyDir(dataDir string) string {
 	return parent
 }
 
+// deployRootForDataDir 从 <deploy>/data/webui 向上查找包含 config/bot_config.toml 的部署根。
+func deployRootForDataDir(dataDir string) string {
+	dir := filepath.Clean(dataDir)
+	for i := 0; i < 4; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "config", "bot_config.toml")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return filepath.Dir(filepath.Clean(dataDir))
+}
+
 // tryOpenDeployDB looks for <deploy>/config/bot_config.toml relative to
 // dataDir (<deploy>/data/webui) and opens the configured database.
 func tryOpenDeployDB(dataDir string) (*config.Config, *gorm.DB, bool) {
-	deployRoot := filepath.Dir(filepath.Clean(dataDir))
+	deployRoot := deployRootForDataDir(dataDir)
 	configDir := filepath.Join(deployRoot, "config")
 	botPath := filepath.Join(configDir, "bot_config.toml")
 	if _, err := os.Stat(botPath); err != nil {

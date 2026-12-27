@@ -39,6 +39,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -317,8 +319,16 @@ func setup(ctx *wzai.Context) (func(), error) {
 	_ = ctx.RegisterWebUIPage(webuiPage())
 
 	lifecycleCtx, cancelLifecycle := context.WithCancel(context.Background())
+	instanceDir := cfg.InstanceDir
+	// 宿主可能在插件启动前已按同一个 instance_dir 设置 WZAI_INSTANCE_DIR；
+	// 此时传空避免 prepareDirEnv 误报“选项被环境变量忽略”。
+	if envDir := strings.TrimSpace(os.Getenv("WZAI_INSTANCE_DIR")); envDir != "" {
+		if abs, absErr := filepath.Abs(instanceDir); absErr == nil && filepath.Clean(abs) == filepath.Clean(envDir) {
+			instanceDir = ""
+		}
+	}
 	rt, err := humanAgentStart(lifecycleCtx, humanagent.Options{
-		InstanceDir:  cfg.InstanceDir,
+		InstanceDir:  instanceDir,
 		ResourceDir:  cfg.ResourceDir,
 		DisableWebUI: cfg.DisableWebUI,
 		Sender:       &humanSender{ctx: ctx, log: log},

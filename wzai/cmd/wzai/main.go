@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/wzai/wzai"
@@ -66,8 +67,33 @@ type hostRuntime interface {
 	Done() <-chan struct{}
 }
 
+// prepareHostInstanceEnv 在宿主任何组件首次解析 paths 之前，按 wzai.yaml 的
+// plugin_configs.human.instance_dir 写入 WZAI_INSTANCE_DIR（默认当前部署目录）。
+// 否则 WebUI 认证等早期初始化会按可执行文件目录解析实例根，导致账号库与
+// Human Agent 读到不同目录。
+func prepareHostInstanceEnv(cwd string) {
+	if strings.TrimSpace(os.Getenv("WZAI_INSTANCE_DIR")) != "" || strings.TrimSpace(os.Getenv("MAIBOT_INSTANCE_DIR")) != "" {
+		return
+	}
+	dir := "."
+	if cfg, err := wzai.LoadConfig(cwd); err == nil && cfg != nil {
+		if pc, ok := cfg.PluginConfigs["human"].(map[string]any); ok {
+			if v, ok := pc["instance_dir"].(string); ok && strings.TrimSpace(v) != "" {
+				dir = strings.TrimSpace(v)
+			}
+		}
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(cwd, dir)
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		_ = os.Setenv("WZAI_INSTANCE_DIR", abs)
+	}
+}
+
 // startHost 启动真实宿主；测试中替换为返回假宿主的函数。
 var startHost = func(cwd string, onRestart func(reason string)) (hostRuntime, error) {
+	prepareHostInstanceEnv(cwd)
 	return wzai.Start(wzai.Options{
 		CWD: cwd,
 		BuiltinPlugins: []wzai.Plugin{

@@ -349,7 +349,16 @@ func (s *System) Initialize(ctx context.Context) error {
 	// 11. WebUI。
 	if cfg.WebUI.Enabled && !s.embedOpts.DisableWebUI {
 		s.WebUI = w.newWebUIServer(s.startTime, s.MemorySvc, s.EmojiMgr)
-		if err := s.WebUI.Start(runCtx); err != nil {
+		// Server.Start 会阻塞到 ctx 取消：独立运行时阻塞到退出没问题；
+		// 嵌入宿主（wzai Bot / human 插件）里必须后台运行，否则 Initialize 永不返回，
+		// human 插件无法完成注册与启动。
+		if s.embedOpts.DisableConsole {
+			go func() {
+				if err := s.WebUI.Start(runCtx); err != nil && runCtx.Err() == nil {
+					s.log.Warnf("WebUI 运行异常: %v", err)
+				}
+			}()
+		} else if err := s.WebUI.Start(runCtx); err != nil {
 			return fmt.Errorf("启动 WebUI 失败: %w", err)
 		}
 		s.register("webui", noopStart, s.WebUI.Stop)
