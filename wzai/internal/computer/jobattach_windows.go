@@ -17,6 +17,7 @@ var procNtResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResum
 func startAndAttachToJob(cmd *exec.Cmd) (*jobHandle, error) {
 	return startAndAttachWith(cmd, attachToJob, nil, resumeProcess)
 }
+
 // startAndAttach 把启动流程拆开一个 beforeResume 接缝，供行为测试观察
 // “已绑定、尚未执行”的关键状态；生产路径总是直接恢复。
 func startAndAttach(

@@ -66,6 +66,11 @@ type Service struct {
 
 	cmdMu sync.Mutex
 
+	// executor 是可选的自定义执行后端（如 SSHExecutor）；nil 时使用本地默认执行器。
+	// 本地模式下 localExecutor 直接复用 Service 的现有本地执行逻辑，行为保持不变。
+	executor      Executor
+	localExecutor *LocalExecutor
+
 	// attachToJob 仅用于测试注入 Job 创建/终止边界；nil 使用生产 Job 逻辑。
 	// 不导出，避免把测试夹具混入公共配置。
 	attachToJob func(cmd *exec.Cmd) (*jobHandle, error)
@@ -83,7 +88,7 @@ func New(cfg config.ComputerConfig) *Service {
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(paths.InstanceRoot(), dir)
 	}
-	return &Service{
+	svc := &Service{
 		cfg:       cfg,
 		root:      dir,
 		workspace: filepath.Join(dir, "workspace"),
@@ -92,6 +97,36 @@ func New(cfg config.ComputerConfig) *Service {
 		baselines: newBaselineStore(),
 		reads:     newReadTracker(),
 		fence:     newSpawnFence(logger.Get("computer")),
+	}
+	svc.localExecutor = NewLocalExecutor(svc)
+	return svc
+}
+
+// Executor 返回当前生效的执行器：未显式设置时是本地 LocalExecutor。
+func (s *Service) Executor() Executor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.executor != nil {
+		return s.executor
+	}
+	return s.localExecutor
+}
+
+// SetExecutor 替换服务使用的执行后端（传 nil 恢复本地默认执行器）。
+//
+// 传入非本地执行器（如 SSHExecutor）后，run_command/read_file/write_file/list_dir/
+// search_files 工具都经由该执行器执行；路由、权限、审批与 runtime.json 状态持久化
+// 仍由 Service 负责，本地模式行为完全不变。被替换掉的远程执行器会被 Close，
+// 避免连接泄漏。
+func (s *Service) SetExecutor(exec Executor) {
+	s.mu.Lock()
+	old := s.executor
+	s.executor = exec
+	s.mu.Unlock()
+	if old != nil && old != exec {
+		if _, isLocal := old.(*LocalExecutor); !isLocal {
+			_ = old.Close()
+		}
 	}
 }
 
@@ -131,12 +166,22 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	var err error
 	if s.cfg.SaveState && s.started {
 		err = s.saveStateLocked()
 	}
 	s.closed = true
+	exec := s.executor
+	s.mu.Unlock()
+	// 远程执行器由 Service 持有：Stop 时一并释放连接，避免服务停止后连接泄漏。
+	// 本地执行器 Close 是空操作。
+	if exec != nil {
+		if _, isLocal := exec.(*LocalExecutor); !isLocal {
+			if closeErr := exec.Close(); closeErr != nil && err == nil {
+				err = closeErr
+			}
+		}
+	}
 	return err
 }
 
@@ -160,12 +205,20 @@ func (s *Service) RunCommand(ctx context.Context, command string) (*Result, erro
 	s.mu.Lock()
 	allowlist := append([]string(nil), s.Allowlist...)
 	timeout := time.Duration(s.cfg.TimeoutSeconds * float64(time.Second))
+	exec := s.executor
+	if exec == nil {
+		exec = s.localExecutor
+	}
 	s.mu.Unlock()
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	if err := ValidateCommand(command, DefaultDenylist, allowlist); err != nil {
-		return nil, err
+	// 本地默认执行的校验时机与原实现一致（排队之前拒绝破坏性命令）。
+	// 远程执行器（SSHExecutor）在自己的 RunCommand 内执行命令策略校验。
+	if _, isLocal := exec.(*LocalExecutor); isLocal {
+		if err := ValidateCommand(command, DefaultDenylist, allowlist); err != nil {
+			return nil, err
+		}
 	}
 
 	// ⚠️ 顺序很重要：**先排队，再起超时时钟**。
@@ -202,7 +255,7 @@ func (s *Service) RunCommand(ctx context.Context, command string) (*Result, erro
 		s.mu.Unlock()
 	}()
 
-	result, runErr := s.execute(runCtx, command, timeout)
+	result, runErr := exec.RunCommand(runCtx, command, timeout)
 
 	// 记录活动并持久化（对应 Python 版 service.persist 的 activity 字段）。
 	s.mu.Lock()

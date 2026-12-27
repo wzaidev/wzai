@@ -134,36 +134,18 @@ func (t searchFilesTool) Execute(ctx context.Context, args map[string]any) (any,
 		pathArg = value
 	}
 
-	// 越界检查：搜索根必须落在工作目录内 ✓。
-	root, err := t.svc.resolveInWorkspace(pathArg)
-	if err != nil {
-		return nil, err
-	}
-	root, err = t.svc.resolveSearchRoot(root)
-	if err != nil {
-		return nil, err
-	}
-
-	// 编译匹配器 ✓。
-	var contentRe *regexp.Regexp
-	if target == "content" {
-		contentRe, err = regexp.Compile(pattern)
-		if err != nil {
-			return nil, fmt.Errorf("正则表达式无效: %w", err)
-		}
-	} else {
-		if _, matchErr := filepath.Match(pattern, "probe"); matchErr != nil {
-			return nil, fmt.Errorf("文件名匹配式无效: %w", matchErr)
-		}
-	}
-	if fileGlob != "" {
-		if _, matchErr := filepath.Match(fileGlob, "probe"); matchErr != nil {
-			return nil, fmt.Errorf("file_glob 无效: %w", matchErr)
-		}
-	}
-
-	result := t.svc.runSearch(root, pattern, target, outputMode, order, fileGlob, contentRe, offset, limit, context)
-	return result, nil
+	// 执行器负责越界检查、匹配器编译与遍历（本地默认实现与原逻辑完全一致）。
+	return t.svc.Executor().SearchFiles(ctx, SearchRequest{
+		Pattern:    pattern,
+		Target:     target,
+		OutputMode: outputMode,
+		Order:      order,
+		Path:       pathArg,
+		FileGlob:   fileGlob,
+		Limit:      limit,
+		Offset:     offset,
+		Context:    context,
+	})
 }
 
 // enumArg 读取枚举型字符串参数。
