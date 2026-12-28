@@ -763,17 +763,19 @@ func (s *Service) apiAgentSandboxCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Name         string   `json:"name"`
-		Host         string   `json:"host"`
-		Port         int      `json:"port"`
-		User         string   `json:"user"`
-		AuthType     string   `json:"auth_type"`
-		PrivateKey   string   `json:"private_key"`
-		Password     string   `json:"password"`
-		WorkingDir   string   `json:"working_dir"`
-		AllowNetwork bool     `json:"allow_network"`
-		AllowedTools []string `json:"allowed_tools"`
-		Enabled      *bool    `json:"enabled"`
+		Name               string   `json:"name"`
+		Host               string   `json:"host"`
+		Port               int      `json:"port"`
+		User               string   `json:"user"`
+		AuthType           string   `json:"auth_type"`
+		PrivateKey         string   `json:"private_key"`
+		Password           string   `json:"password"`
+		WorkingDir         string   `json:"working_dir"`
+		HostKeyFingerprint string   `json:"host_key_fingerprint"`
+		KnownHostsPath     string   `json:"known_hosts_path"`
+		AllowNetwork       bool     `json:"allow_network"`
+		AllowedTools       []string `json:"allowed_tools"`
+		Enabled            *bool    `json:"enabled"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badJSON(w, r, err)
@@ -782,6 +784,7 @@ func (s *Service) apiAgentSandboxCreate(w http.ResponseWriter, r *http.Request) 
 	v, err := s.accounts.CreateSandbox(id, actor, accounts.SandboxInput{
 		Name: body.Name, Host: body.Host, Port: body.Port, User: body.User, AuthType: body.AuthType,
 		PrivateKey: body.PrivateKey, Password: body.Password, WorkingDir: body.WorkingDir,
+		HostKeyFingerprint: body.HostKeyFingerprint, KnownHostsPath: body.KnownHostsPath,
 		AllowNetwork: body.AllowNetwork, AllowedTools: body.AllowedTools, Enabled: body.Enabled,
 	})
 	if err != nil {
@@ -808,17 +811,19 @@ func (s *Service) apiAgentSandboxPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name         *string   `json:"name"`
-		Host         *string   `json:"host"`
-		Port         *int      `json:"port"`
-		User         *string   `json:"user"`
-		AuthType     *string   `json:"auth_type"`
-		PrivateKey   *string   `json:"private_key"`
-		Password     *string   `json:"password"`
-		WorkingDir   *string   `json:"working_dir"`
-		AllowNetwork *bool     `json:"allow_network"`
-		AllowedTools *[]string `json:"allowed_tools"`
-		Enabled      *bool     `json:"enabled"`
+		Name               *string   `json:"name"`
+		Host               *string   `json:"host"`
+		Port               *int      `json:"port"`
+		User               *string   `json:"user"`
+		AuthType           *string   `json:"auth_type"`
+		PrivateKey         *string   `json:"private_key"`
+		Password           *string   `json:"password"`
+		WorkingDir         *string   `json:"working_dir"`
+		HostKeyFingerprint *string   `json:"host_key_fingerprint"`
+		KnownHostsPath     *string   `json:"known_hosts_path"`
+		AllowNetwork       *bool     `json:"allow_network"`
+		AllowedTools       *[]string `json:"allowed_tools"`
+		Enabled            *bool     `json:"enabled"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badJSON(w, r, err)
@@ -827,6 +832,7 @@ func (s *Service) apiAgentSandboxPatch(w http.ResponseWriter, r *http.Request) {
 	v, err := s.accounts.UpdateSandbox(id, sid, actor, accounts.SandboxPatch{
 		Name: body.Name, Host: body.Host, Port: body.Port, User: body.User, AuthType: body.AuthType,
 		PrivateKey: body.PrivateKey, Password: body.Password, WorkingDir: body.WorkingDir,
+		HostKeyFingerprint: body.HostKeyFingerprint, KnownHostsPath: body.KnownHostsPath,
 		AllowNetwork: body.AllowNetwork, AllowedTools: body.AllowedTools, Enabled: body.Enabled,
 	})
 	if err != nil {

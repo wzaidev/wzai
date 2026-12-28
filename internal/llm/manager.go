@@ -253,6 +253,9 @@ func (m *Manager) Orders(taskName string) []config.ModelInfo {
 
 // Complete 使用指定任务模型完成一次调用，自动重试与模型切换。
 func (m *Manager) Complete(taskName string, req *ChatRequest) (*ChatResponse, config.ModelInfo, error) {
+	if ov, ok := ModelOverrideFrom(req.ReqCtx); ok {
+		return m.completeOverride(req.ReqCtx, taskName, ov, req)
+	}
 	candidates := m.Orders(taskName)
 	if len(candidates) == 0 {
 		return nil, config.ModelInfo{}, fmt.Errorf("任务 %s 没有可用模型，请检查 model_config.toml", taskName)

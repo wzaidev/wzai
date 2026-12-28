@@ -595,12 +595,30 @@ func (p *plugin) requireAdmin(c *core.CommandContext) bool {
 	return false
 }
 
-// roleOf 计算事件发起者的 wzai 角色（含 owners/admins/群角色）。
+// roleOf 计算事件发起者的 wzai 角色（含 owners/admins/群角色 + 控制面
+// canonical 身份对应的 Agent 角色，跨平台 IM 身份合并后权限一致）。
 func (p *plugin) roleOf(e *core.Event) core.Role {
 	if e == nil {
 		return core.RoleMember
 	}
-	return p.ctx.Role(e)
+	role := core.RoleMember
+	if p.ctx != nil {
+		role = p.ctx.Role(e)
+	}
+	if p.control != nil && p.control.accounts != nil {
+		agentID, ok := p.resolveEventAgent(e)
+		if !ok {
+			return core.RoleMember
+		}
+		userID := e.UserID
+		if userID == "" {
+			userID = e.Sender.UserID
+		}
+		if r := p.control.effectiveRole(agentID, e.Adapter, userID); r.Level() > role.Level() {
+			role = r
+		}
+	}
+	return role
 }
 
 // sessionID 计算事件对应的 aperson 会话 ID。
@@ -608,7 +626,7 @@ func (p *plugin) sessionID(e *core.Event) string {
 	if e == nil {
 		return ""
 	}
-	msg := inboundFromEvent(e, p.cfg)
+	msg := p.inboundForEvent(e)
 	id, err := humanagent.SessionID(msg)
 	if err != nil {
 		return ""

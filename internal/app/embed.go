@@ -35,6 +35,9 @@ type EmbedOptions struct {
 	DisableLegacyServer bool
 	// Drivers 是宿主注入的平台驱动（在平台 IO 启动前注册）。
 	Drivers []platformio.Driver
+	// AgentID is the active control-plane agent bound to this runtime
+	// (0 = resolve/ensure default agent from the accounts control plane).
+	AgentID uint
 }
 
 // SetEmbedOptions 设置嵌入模式选项，必须在 Initialize 之前调用。

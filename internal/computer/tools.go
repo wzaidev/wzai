@@ -49,6 +49,27 @@ func stringArg(args map[string]any, name string) (string, error) {
 	return value, nil
 }
 
+// applyTargetArg reads the optional "target" sandbox target argument and
+// returns a context carrying it for MultiExecutor selection.
+func applyTargetArg(ctx context.Context, args map[string]any) (context.Context, error) {
+	for _, key := range []string{"sandbox_target", "target"} {
+		raw, ok := args[key]
+		if !ok || raw == nil {
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("参数 %s 必须是字符串", key)
+		}
+		if strings.TrimSpace(value) != "" {
+			return WithTarget(ctx, value), nil
+		}
+	}
+	return ctx, nil
+}
+
+const targetParamSchema = "可选的 SSH 沙盒目标名称（多目标时用于选择执行后端）"
+
 // numberArg 读取数值类型的工具参数（兼容 JSON 解码后的多种数值类型）。
 func numberArg(raw any) (float64, error) {
 	switch value := raw.(type) {
@@ -88,6 +109,8 @@ func (t runCommandTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"command":         map[string]any{"type": "string"},
 			"timeout_seconds": map[string]any{"type": "number", "minimum": 0},
+			"target":          map[string]any{"type": "string", "description": targetParamSchema},
+			"sandbox_target":  map[string]any{"type": "string", "description": targetParamSchema},
 		},
 		"required":             []string{"command"},
 		"additionalProperties": false,
@@ -104,6 +127,10 @@ func (t runCommandTool) Execute(ctx context.Context, args map[string]any) (any, 
 	}
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("缺少 command 参数")
+	}
+	ctx, err = applyTargetArg(ctx, args)
+	if err != nil {
+		return nil, err
 	}
 	if raw, ok := args["timeout_seconds"]; ok && raw != nil {
 		seconds, err := numberArg(raw)
@@ -132,9 +159,11 @@ func (t readFileTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path":   map[string]any{"type": "string"},
-			"offset": map[string]any{"type": "integer"},
-			"limit":  map[string]any{"type": "integer"},
+			"path":           map[string]any{"type": "string"},
+			"offset":         map[string]any{"type": "integer"},
+			"limit":          map[string]any{"type": "integer"},
+			"target":         map[string]any{"type": "string", "description": targetParamSchema},
+			"sandbox_target": map[string]any{"type": "string", "description": targetParamSchema},
 		},
 		"required":             []string{"path"},
 		"additionalProperties": false,
@@ -160,6 +189,10 @@ func (t readFileTool) Execute(ctx context.Context, args map[string]any) (any, er
 	}
 	if limit > readMaxLimit {
 		limit = readMaxLimit
+	}
+	ctx, err = applyTargetArg(ctx, args)
+	if err != nil {
+		return nil, err
 	}
 	return t.svc.Executor().ReadFile(ctx, FileReadRequest{Path: pathArg, Offset: offset, Limit: limit})
 }
@@ -206,9 +239,11 @@ func (t writeFileTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path":    map[string]any{"type": "string"},
-			"content": map[string]any{"type": "string"},
-			"append":  map[string]any{"type": "boolean"},
+			"path":           map[string]any{"type": "string"},
+			"content":        map[string]any{"type": "string"},
+			"append":         map[string]any{"type": "boolean"},
+			"target":         map[string]any{"type": "string", "description": targetParamSchema},
+			"sandbox_target": map[string]any{"type": "string", "description": targetParamSchema},
 		},
 		"required":             []string{"path", "content"},
 		"additionalProperties": false,
@@ -228,6 +263,10 @@ func (t writeFileTool) Execute(ctx context.Context, args map[string]any) (any, e
 		return nil, err
 	}
 	appendMode, _ := args["append"].(bool)
+	ctx, err = applyTargetArg(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	return t.svc.Executor().WriteFile(ctx, FileWriteRequest{Path: pathArg, Content: content, Append: appendMode})
 }
 
@@ -251,8 +290,10 @@ func (t listDirTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path":  map[string]any{"type": "string"},
-			"limit": map[string]any{"type": "integer"},
+			"path":           map[string]any{"type": "string"},
+			"limit":          map[string]any{"type": "integer"},
+			"target":         map[string]any{"type": "string", "description": targetParamSchema},
+			"sandbox_target": map[string]any{"type": "string", "description": targetParamSchema},
 		},
 		"additionalProperties": false,
 	}
@@ -279,6 +320,10 @@ func (t listDirTool) Execute(ctx context.Context, args map[string]any) (any, err
 	}
 	if limit < 1 {
 		limit = 1
+	}
+	ctx, err = applyTargetArg(ctx, args)
+	if err != nil {
+		return nil, err
 	}
 	return t.svc.Executor().ListDir(ctx, DirListRequest{Path: pathArg, Limit: limit})
 }

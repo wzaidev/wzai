@@ -1202,7 +1202,8 @@ func (s *Service) RedeemIMLoginToken(raw string) (*Session, *db.User, error) {
 var GroupSettingWhitelist = []string{
 	"personality", "reply_style", "trigger_probability", "reply_frequency",
 	"trigger_keywords", "keywords", "enabled", "group_memory",
-	"group_memory_enabled", "reply_mode", "extra",
+	"group_memory_enabled", "reply_mode", "whitelist_groups",
+	"blacklist_groups", "nicknames", "sandbox_target", "extra",
 }
 
 func validGroupSettingKeys() map[string]bool {
@@ -1221,7 +1222,7 @@ func validateGroupSettings(in map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("%w: group setting key %q is not allowed", ErrInvalidInput, k)
 		}
 		switch k {
-		case "personality", "reply_style", "reply_mode":
+		case "personality", "reply_style", "reply_mode", "sandbox_target":
 			if _, ok := v.(string); !ok {
 				return nil, fmt.Errorf("%w: %s must be a string", ErrInvalidInput, k)
 			}
@@ -1231,7 +1232,7 @@ func validateGroupSettings(in map[string]any) (map[string]any, error) {
 				return nil, fmt.Errorf("%w: %s must be a number in [0,1]", ErrInvalidInput, k)
 			}
 			v = f
-		case "trigger_keywords", "keywords":
+		case "trigger_keywords", "keywords", "whitelist_groups", "blacklist_groups", "nicknames":
 			list, ok := toStringSlice(v)
 			if !ok {
 				return nil, fmt.Errorf("%w: %s must be an array of strings", ErrInvalidInput, k)
@@ -1493,6 +1494,7 @@ func (s *Service) UpsertGroupSetting(agentID uint, platform, groupID string, act
 	}); err != nil {
 		return nil, err
 	}
+	s.invalidateGroupSetting(agentID, platform, groupID)
 	s.Audit(AuditEntry{
 		ActorID: actor.ID, ActorName: actor.Username, AgentID: agentID,
 		Action: "group_setting.update", TargetType: "group_setting", TargetID: fmt.Sprintf("%s:%s", platform, groupID),
@@ -1515,6 +1517,7 @@ func (s *Service) DeleteGroupSetting(agentID uint, platform, groupID string, act
 	if err := s.db.Delete(row).Error; err != nil {
 		return err
 	}
+	s.invalidateGroupSetting(agentID, platform, groupID)
 	s.Audit(AuditEntry{ActorID: actor.ID, ActorName: actor.Username, AgentID: agentID, Action: "group_setting.delete", TargetType: "group_setting", TargetID: platform + ":" + groupID})
 	return nil
 }
@@ -1552,44 +1555,49 @@ func (s *Service) IssueGroupAdminToken(agentID uint, platform, groupID, imUserID
 
 // SandboxInput is the create/update payload for an SSH sandbox target.
 type SandboxInput struct {
-	Name         string
-	Host         string
-	Port         int
-	User         string
-	AuthType     string
-	PrivateKey   string
-	Password     string
-	WorkingDir   string
-	AllowNetwork bool
-	AllowedTools []string
-	Enabled      *bool
+	Name               string
+	Host               string
+	Port               int
+	User               string
+	AuthType           string
+	PrivateKey         string
+	Password           string
+	WorkingDir         string
+	HostKeyFingerprint string
+	KnownHostsPath     string
+	AllowNetwork       bool
+	AllowedTools       []string
+	Enabled            *bool
 }
 
 // SandboxView is the API view. Secret fields are masked unless revealed.
 type SandboxView struct {
-	ID            uint      `json:"id"`
-	AgentID       uint      `json:"agent_id"`
-	Name          string    `json:"name"`
-	Host          string    `json:"host"`
-	Port          int       `json:"port"`
-	User          string    `json:"user"`
-	AuthType      string    `json:"auth_type"`
-	PrivateKey    string    `json:"private_key,omitempty"`
-	Password      string    `json:"password,omitempty"`
-	HasPrivateKey bool      `json:"has_private_key"`
-	HasPassword   bool      `json:"has_password"`
-	WorkingDir    string    `json:"working_dir"`
-	AllowNetwork  bool      `json:"allow_network"`
-	AllowedTools  []string  `json:"allowed_tools"`
-	Enabled       bool      `json:"enabled"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                 uint      `json:"id"`
+	AgentID            uint      `json:"agent_id"`
+	Name               string    `json:"name"`
+	Host               string    `json:"host"`
+	Port               int       `json:"port"`
+	User               string    `json:"user"`
+	AuthType           string    `json:"auth_type"`
+	PrivateKey         string    `json:"private_key,omitempty"`
+	Password           string    `json:"password,omitempty"`
+	HasPrivateKey      bool      `json:"has_private_key"`
+	HasPassword        bool      `json:"has_password"`
+	WorkingDir         string    `json:"working_dir"`
+	HostKeyFingerprint string    `json:"host_key_fingerprint"`
+	KnownHostsPath     string    `json:"known_hosts_path"`
+	AllowNetwork       bool      `json:"allow_network"`
+	AllowedTools       []string  `json:"allowed_tools"`
+	Enabled            bool      `json:"enabled"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 func (s *Service) sandboxView(row *db.SandboxTarget, reveal bool) (*SandboxView, error) {
 	v := &SandboxView{
 		ID: row.ID, AgentID: row.AgentID, Name: row.Name, Host: row.Host, Port: row.Port,
 		User: row.User, AuthType: row.AuthType, WorkingDir: row.WorkingDir,
+		HostKeyFingerprint: row.HostKeyFingerprint, KnownHostsPath: row.KnownHostsPath,
 		AllowNetwork: row.AllowNetwork, Enabled: row.Enabled,
 		HasPrivateKey: row.PrivateKeyEnc != "", HasPassword: row.PasswordEnc != "",
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
@@ -1706,7 +1714,8 @@ func (s *Service) CreateSandbox(agentID uint, actor *db.User, in SandboxInput) (
 	row := db.SandboxTarget{
 		AgentID: agentID, Name: in.Name, Host: in.Host, Port: in.Port, User: in.User,
 		AuthType: in.AuthType, PrivateKeyEnc: keyEnc, PasswordEnc: pwEnc,
-		WorkingDir: in.WorkingDir, AllowNetwork: in.AllowNetwork,
+		WorkingDir: in.WorkingDir, HostKeyFingerprint: strings.TrimSpace(in.HostKeyFingerprint),
+		KnownHostsPath: strings.TrimSpace(in.KnownHostsPath), AllowNetwork: in.AllowNetwork,
 		AllowedTools: encodeJSON(tools), Enabled: enabled, CreatedBy: actor.ID,
 	}
 	if err := s.db.Create(&row).Error; err != nil {
@@ -1718,17 +1727,19 @@ func (s *Service) CreateSandbox(agentID uint, actor *db.User, in SandboxInput) (
 
 // SandboxPatch holds optional updates for a sandbox target.
 type SandboxPatch struct {
-	Name         *string
-	Host         *string
-	Port         *int
-	User         *string
-	AuthType     *string
-	PrivateKey   *string
-	Password     *string
-	WorkingDir   *string
-	AllowNetwork *bool
-	AllowedTools *[]string
-	Enabled      *bool
+	Name               *string
+	Host               *string
+	Port               *int
+	User               *string
+	AuthType           *string
+	PrivateKey         *string
+	Password           *string
+	WorkingDir         *string
+	HostKeyFingerprint *string
+	KnownHostsPath     *string
+	AllowNetwork       *bool
+	AllowedTools       *[]string
+	Enabled            *bool
 }
 
 // UpdateSandbox mutates a sandbox target (admin+/root).
@@ -1800,6 +1811,12 @@ func (s *Service) UpdateSandbox(agentID, sandboxID uint, actor *db.User, p Sandb
 	}
 	if p.WorkingDir != nil {
 		row.WorkingDir = *p.WorkingDir
+	}
+	if p.HostKeyFingerprint != nil {
+		row.HostKeyFingerprint = strings.TrimSpace(*p.HostKeyFingerprint)
+	}
+	if p.KnownHostsPath != nil {
+		row.KnownHostsPath = strings.TrimSpace(*p.KnownHostsPath)
 	}
 	if p.AllowNetwork != nil {
 		row.AllowNetwork = *p.AllowNetwork

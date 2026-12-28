@@ -424,6 +424,12 @@ func (e *ReasoningEngine) callPlanner(ctx context.Context, pp plannerPrompt, wit
 			Parts: []llm.Part{llm.TextPart(pp.skills)},
 		})
 	}
+	if extra := e.runtime.groupPromptExtra(); extra != "" {
+		messages = append(messages, llm.ContentMessage{
+			Role:  llm.RoleSystem,
+			Parts: []llm.Part{llm.TextPart(extra)},
+		})
+	}
 	req := &llm.ChatRequest{
 		Messages: messages,
 	}
@@ -431,6 +437,7 @@ func (e *ReasoningEngine) callPlanner(ctx context.Context, pp plannerPrompt, wit
 		req.Tools = e.runtime.allToolOptions()
 		req.ToolChoice = "auto"
 	}
+	ctx = e.runtime.modelOverrideContext(ctx)
 	resp, _, err := manager.CompleteWithQuality(ctx, "planner", req)
 	if err != nil {
 		return nil, err
@@ -458,7 +465,7 @@ func usageOrNil(resp *llm.ChatResponse) *llm.Usage {
 // 守嘴：ctx 里带上当前发言场合（visibility.Audience），所有召回路径
 // 按它过滤——群聊场合召回不到私聊内容。
 func (e *ReasoningEngine) buildMemoryInjection(ctx context.Context, history []wzaiCtx.Message) string {
-	if len(history) == 0 {
+	if len(history) == 0 || e.runtime.groupMemoryDisabledForGroup() {
 		return ""
 	}
 	e.runtime.mu.RLock()

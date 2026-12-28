@@ -49,6 +49,7 @@ import (
 
 	"github.com/wzai/wzai"
 	"github.com/wzai/wzai/core"
+	"github.com/wzai/wzai/internal/accounts"
 	humanagent "github.com/wzai/wzai/pkg/agent"
 )
 
@@ -296,6 +297,8 @@ type plugin struct {
 	log *slog.Logger
 	// owners 是 wzai 配置里的主人名单（自动映射为 aperson 操作员）。
 	owners map[string]struct{}
+	// control 是多 Agent 控制面适配（路由/群级覆盖/群级模型/身份合并）。
+	control *controlPlane
 	// gate 是拟人化门控器（昵称触发/群黑白名单/限流/延迟）。
 	gate *humanize
 	// done 在插件卸载时关闭，用于打断动态延迟的等待。
@@ -329,10 +332,12 @@ func setup(ctx *wzai.Context) (func(), error) {
 			instanceDir = ""
 		}
 	}
+	ctrl := newControlPlane(ctx, log)
 	rt, err := humanAgentStart(lifecycleCtx, humanagent.Options{
 		InstanceDir:  instanceDir,
 		ResourceDir:  cfg.ResourceDir,
 		DisableWebUI: cfg.DisableWebUI,
+		AgentID:      ctrl.activeAgentID,
 		Sender:       &humanSender{ctx: ctx, log: log},
 	})
 	if err != nil {
@@ -342,9 +347,10 @@ func setup(ctx *wzai.Context) (func(), error) {
 
 	p := &plugin{
 		ctx: ctx, cfg: cfg, rt: rt, log: log,
-		owners: ownerSet(ctx.Config().Owners),
-		gate:   newHumanize(humanizeConfigFromConfig(cfg)),
-		done:   make(chan struct{}),
+		owners:  ownerSet(ctx.Config().Owners),
+		control: ctrl,
+		gate:    newHumanize(humanizeConfigFromConfig(cfg)),
+		done:    make(chan struct{}),
 	}
 	// 显式操作员：允许其调用子代理 / 电脑工具。
 	for _, op := range cfg.Operators {
@@ -407,16 +413,21 @@ func (p *plugin) onMessage(e *core.Event) {
 	if p.cfg.IgnoreSelf && botID != "" && userID == botID {
 		return
 	}
-	// wzai 主人自动获得 aperson 操作员权限（subagent / 电脑工具）。
-	if _, ok := p.owners[userID]; ok && userID != "" {
-		p.rt.AddOperator(e.Adapter, userID)
+	// 多 Agent 路由：显式 bot 绑定优先，默认/唯一 Agent 回退，歧义拒绝。
+	agentID, ok := p.resolveEventAgent(e)
+	if !ok {
+		return
 	}
+	// wzai 主人 / 控制面 canonical 管理员自动获得操作员权限。
+	p.ensureOperator(agentID, e, userID)
 
 	isGroup := e.MessageType == "group"
 	groupID := ""
+	var groupOverride *accounts.EffectiveGroupSetting
 	if isGroup {
 		groupID = e.GroupID
-		if !p.gate.groupAllowed(groupID) {
+		groupOverride = p.groupOverrideFor(agentID, e)
+		if !p.groupAllowedWithOverride(groupID, groupOverride) {
 			return
 		}
 	}
@@ -425,10 +436,11 @@ func (p *plugin) onMessage(e *core.Event) {
 	if msg.Adapter == "" {
 		return
 	}
+	msg = p.applyGroupSettings(msg, e, groupOverride, agentID)
 	text := strings.TrimSpace(msg.Text)
 
-	// 是否在叫机器人（@ / 私聊 / 昵称）。
-	if !p.gate.shouldTrigger(msg.Mentioned, !isGroup, msg.At, botID, text) {
+	// 是否在叫机器人（@ / 私聊 / 昵称 / 群级关键词与概率）。
+	if !p.shouldTriggerWithOverride(msg, isGroup, botID, groupOverride) {
 		// 群里被忽略的消息只记热度（用于动态延迟），不触发推理。
 		if isGroup {
 			p.gate.recordInteraction(groupID)
@@ -438,6 +450,9 @@ func (p *plugin) onMessage(e *core.Event) {
 
 	userKey := msg.Adapter + ":" + userID
 	if !p.gate.allow(userKey, groupID, text) {
+		return
+	}
+	if !p.replyFrequencyAllowed(groupOverride) {
 		return
 	}
 
@@ -493,15 +508,25 @@ func (p *plugin) onPoke(e *core.Event) {
 	if targetID == "" || botID == "" || targetID != botID {
 		return
 	}
+	agentID, ok := p.resolveEventAgent(e)
+	if !ok {
+		return
+	}
+	userID := e.UserID
+	if userID == "" {
+		userID = e.Sender.UserID
+	}
+	p.ensureOperator(agentID, e, userID)
 	groupID := e.GroupID
-	if groupID == "" || !p.gate.groupAllowed(groupID) {
+	groupOverride := p.groupOverrideFor(agentID, e)
+	if groupID == "" || !p.groupAllowedWithOverride(groupID, groupOverride) {
 		return
 	}
 	if !p.gate.pokeAllowed(groupID) {
 		return
 	}
 
-	msg := inboundFromEvent(e, p.cfg)
+	msg := p.applyGroupSettings(inboundFromEvent(e, p.cfg), e, groupOverride, agentID)
 	msg.Text = "[有人戳了戳你]"
 	msg.Images = nil
 	if msg.UserID == "" {

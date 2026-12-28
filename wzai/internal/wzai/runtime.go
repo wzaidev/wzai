@@ -200,6 +200,14 @@ type Runtime struct {
 	// principal 是本会话当前的主体身份（随最近入站消息更新）。
 	principalMu sync.RWMutex
 	principal   authz.Principal
+	// modelOverride 是当前会话的请求级模型覆盖（群级模型），nil 表示沿用配置。
+	modelOverride *llm.ModelOverride
+	// canonicalUserID 是当前会话的 canonical wzai 账号键（IM 身份合并后跨平台共享）。
+	canonicalUserID string
+	// 群级人格/风格/记忆开关（来自控制面 group_settings）。
+	groupPersonality    string
+	groupReplyStyle     string
+	groupMemoryDisabled bool
 
 	// 内部状态
 	chatHistory      []wzaiCtx.Message
@@ -298,6 +306,76 @@ func (rt *Runtime) SetLLM(m *llm.Manager) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.llm = m
+}
+
+// SetModelOverride sets or clears the per-session request-level model override
+// (group-scoped model configured in the control plane).
+func (rt *Runtime) SetModelOverride(ov *llm.ModelOverride) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if ov == nil || ov.IsZero() {
+		rt.modelOverride = nil
+		return
+	}
+	cp := *ov
+	rt.modelOverride = &cp
+}
+
+// ModelOverride returns a copy of the current session model override.
+func (rt *Runtime) ModelOverride() *llm.ModelOverride {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if rt.modelOverride == nil {
+		return nil
+	}
+	cp := *rt.modelOverride
+	return &cp
+}
+
+// SetCanonicalUserID sets the canonical wzai account key for the current
+// session (IM identity merge: cross-platform private memory ownership).
+func (rt *Runtime) SetCanonicalUserID(id string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.canonicalUserID = strings.TrimSpace(id)
+}
+
+// SetGroupContext applies group-scoped personality/style/memory overrides.
+func (rt *Runtime) SetGroupContext(personality, style string, memoryEnabled *bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.groupPersonality = strings.TrimSpace(personality)
+	rt.groupReplyStyle = strings.TrimSpace(style)
+	rt.groupMemoryDisabled = memoryEnabled != nil && !*memoryEnabled
+}
+
+// groupPromptExtra returns the group-scoped personality/style system block.
+func (rt *Runtime) groupPromptExtra() string {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	lines := make([]string, 0, 2)
+	if rt.groupPersonality != "" {
+		lines = append(lines, "本群人设："+rt.groupPersonality)
+	}
+	if rt.groupReplyStyle != "" {
+		lines = append(lines, "本群回复风格："+rt.groupReplyStyle)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// groupMemoryDisabled reports whether group memory injection is disabled.
+func (rt *Runtime) groupMemoryDisabledForGroup() bool {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	return rt.groupMemoryDisabled
+}
+
+// modelOverrideContext attaches the session model override (if any) to ctx.
+func (rt *Runtime) modelOverrideContext(ctx stdcontext.Context) stdcontext.Context {
+	if ov := rt.ModelOverride(); ov != nil {
+		return llm.WithModelOverride(ctx, *ov)
+	}
+	return ctx
 }
 
 // MemoryRecallFunc 是启发式记忆召回函数签名。
@@ -1200,6 +1278,7 @@ func (rt *Runtime) CurrentAudience() visibility.Audience {
 	isGroup := rt.opts.IsGroupChat
 	sessionID := rt.opts.SessionID
 	userID := rt.opts.UserID
+	canonical := rt.canonicalUserID
 	rt.mu.RUnlock()
 
 	if isGroup {
@@ -1209,6 +1288,9 @@ func (rt *Runtime) CurrentAudience() visibility.Audience {
 		if speaker != "" {
 			userID = speaker
 		}
+	}
+	if canonical != "" {
+		userID = canonical
 	}
 	return visibility.Audience{
 		IsGroup:   isGroup,

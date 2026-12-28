@@ -377,6 +377,14 @@ func (s *MessageSequence) PlainText() string {
 	return strings.Join(parts, " ")
 }
 
+// ModelOverride is a per-message model/provider override (group-scoped model).
+type ModelOverride struct {
+	Provider string
+	BaseURL  string
+	Model    string
+	APIKey   string
+}
+
 // SessionMessage 是消息接收链路的会话消息。
 type SessionMessage struct {
 	MessageID          string
@@ -398,6 +406,15 @@ type SessionMessage struct {
 	ProcessedPlainText *string
 	RawMessage         *MessageSequence
 	PlatformMessageID  *string
+	// CanonicalUserID is the wzai account key shared across IM platforms
+	// bound to the same account (empty when the sender is unbound).
+	CanonicalUserID string
+	// ModelOverride carries a group-scoped model override for this message.
+	ModelOverride *ModelOverride
+	// Group-scoped prompt / memory overrides.
+	GroupPersonality   string
+	GroupReplyStyle    string
+	GroupMemoryEnabled *bool
 }
 
 // CalculateSessionID 计算会话 ID，对应 SessionUtils.calculate_session_id。

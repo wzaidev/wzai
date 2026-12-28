@@ -22,10 +22,16 @@ func SessionID(msg InboundMessage) (string, error) {
 	if adapter == "" {
 		return "", fmt.Errorf("agent: Adapter 不能为空")
 	}
+	groupID := strings.TrimSpace(msg.GroupID)
+	// Merged IM identities share one private session per agent: use the
+	// canonical wzai account key for private chats instead of platform+user id.
+	if canonical := strings.TrimSpace(msg.CanonicalUserID); canonical != "" && groupID == "" {
+		return datamodel.CalculateSessionID("canonical", canonical, "", "", "")
+	}
 	return datamodel.CalculateSessionID(
 		adapter,
 		strings.TrimSpace(msg.UserID),
-		strings.TrimSpace(msg.GroupID),
+		groupID,
 		strings.TrimSpace(msg.BotID),
 		"",
 	)
@@ -41,17 +47,39 @@ func toSessionMessage(msg InboundMessage, adapter string) (*datamodel.SessionMes
 	groupID := strings.TrimSpace(msg.GroupID)
 	botID := strings.TrimSpace(msg.BotID)
 
-	sessionID, err := datamodel.CalculateSessionID(adapter, userID, groupID, botID, "")
+	canonical := strings.TrimSpace(msg.CanonicalUserID)
+	var sessionID string
+	var err error
+	if canonical != "" && groupID == "" {
+		sessionID, err = datamodel.CalculateSessionID("canonical", canonical, "", "", "")
+	} else {
+		sessionID, err = datamodel.CalculateSessionID(adapter, userID, groupID, botID, "")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("agent: 计算 session_id 失败: %w", err)
 	}
 
 	message := &datamodel.SessionMessage{
-		MessageID:  strings.TrimSpace(msg.MessageID),
-		Timestamp:  now,
-		ReceivedAt: &now,
-		Platform:   adapter,
-		SessionID:  sessionID,
+		MessageID:       strings.TrimSpace(msg.MessageID),
+		Timestamp:       now,
+		ReceivedAt:      &now,
+		Platform:        adapter,
+		SessionID:       sessionID,
+		CanonicalUserID: canonical,
+	}
+	if ov := msg.ModelOverride; ov != nil && (ov.Provider != "" || ov.BaseURL != "" || ov.Model != "" || ov.APIKey != "") {
+		message.ModelOverride = &datamodel.ModelOverride{
+			Provider: strings.TrimSpace(ov.Provider),
+			BaseURL:  strings.TrimSpace(ov.BaseURL),
+			Model:    strings.TrimSpace(ov.Model),
+			APIKey:   strings.TrimSpace(ov.APIKey),
+		}
+	}
+	message.GroupPersonality = strings.TrimSpace(msg.GroupPersonality)
+	message.GroupReplyStyle = strings.TrimSpace(msg.GroupReplyStyle)
+	if msg.GroupMemoryEnabled != nil {
+		v := *msg.GroupMemoryEnabled
+		message.GroupMemoryEnabled = &v
 	}
 	if message.MessageID == "" {
 		message.MessageID = fmt.Sprintf("%s_%d", adapter, now.UnixNano())

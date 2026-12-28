@@ -190,22 +190,26 @@ func (GroupSettingRevision) TableName() string { return "group_setting_revisions
 // SandboxTarget is an SSH sandbox target configured for an agent. Credentials
 // (private key / password) are stored AES-GCM encrypted.
 type SandboxTarget struct {
-	ID            uint      `gorm:"primaryKey;autoIncrement" json:"id"`
-	AgentID       uint      `gorm:"column:agent_id;not null;uniqueIndex:idx_sandbox_agent_name,priority:1" json:"agent_id"`
-	Name          string    `gorm:"column:name;size:128;not null;uniqueIndex:idx_sandbox_agent_name,priority:2" json:"name"`
-	Host          string    `gorm:"column:host;size:255;not null" json:"host"`
-	Port          int       `gorm:"column:port;default:22" json:"port"`
-	User          string    `gorm:"column:user;size:128" json:"user"`
-	AuthType      string    `gorm:"column:auth_type;size:32" json:"auth_type"`
-	PrivateKeyEnc string    `gorm:"column:private_key_enc;type:text" json:"-"`
-	PasswordEnc   string    `gorm:"column:password_enc;type:text" json:"-"`
-	WorkingDir    string    `gorm:"column:working_dir;size:512" json:"working_dir"`
-	AllowNetwork  bool      `gorm:"column:allow_network;default:false" json:"allow_network"`
-	AllowedTools  string    `gorm:"column:allowed_tools;type:text" json:"allowed_tools_json"`
-	Enabled       bool      `gorm:"column:enabled;default:true" json:"enabled"`
-	CreatedBy     uint      `gorm:"column:created_by" json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            uint   `gorm:"primaryKey;autoIncrement" json:"id"`
+	AgentID       uint   `gorm:"column:agent_id;not null;uniqueIndex:idx_sandbox_agent_name,priority:1" json:"agent_id"`
+	Name          string `gorm:"column:name;size:128;not null;uniqueIndex:idx_sandbox_agent_name,priority:2" json:"name"`
+	Host          string `gorm:"column:host;size:255;not null" json:"host"`
+	Port          int    `gorm:"column:port;default:22" json:"port"`
+	User          string `gorm:"column:user;size:128" json:"user"`
+	AuthType      string `gorm:"column:auth_type;size:32" json:"auth_type"`
+	PrivateKeyEnc string `gorm:"column:private_key_enc;type:text" json:"-"`
+	PasswordEnc   string `gorm:"column:password_enc;type:text" json:"-"`
+	WorkingDir    string `gorm:"column:working_dir;size:512" json:"working_dir"`
+	// HostKeyFingerprint / KnownHostsPath are the SSH host-key verification
+	// settings (not secrets). Empty means the target fails closed at connect.
+	HostKeyFingerprint string    `gorm:"column:host_key_fingerprint;size:255" json:"host_key_fingerprint"`
+	KnownHostsPath     string    `gorm:"column:known_hosts_path;size:512" json:"known_hosts_path"`
+	AllowNetwork       bool      `gorm:"column:allow_network;default:false" json:"allow_network"`
+	AllowedTools       string    `gorm:"column:allowed_tools;type:text" json:"allowed_tools_json"`
+	Enabled            bool      `gorm:"column:enabled;default:true" json:"enabled"`
+	CreatedBy          uint      `gorm:"column:created_by" json:"created_by"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // TableName returns the table name.

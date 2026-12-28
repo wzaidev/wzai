@@ -267,7 +267,7 @@ func (s *System) Initialize(ctx context.Context) error {
 	}
 
 	// 9. 平台 IO + 插件运行时 + 心流 + 聊天流水线。
-	w, err := buildWiring(runCtx, cfgMgr, gdb, s.EmojiMgr, s.MemorySvc, s.LLM, fileSvc)
+	w, err := buildWiring(runCtx, cfgMgr, gdb, s.EmojiMgr, s.MemorySvc, s.LLM, fileSvc, s.embedOpts.AgentID)
 	if err != nil {
 		return fmt.Errorf("组装消息链路失败: %w", err)
 	}

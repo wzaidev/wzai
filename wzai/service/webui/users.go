@@ -1026,6 +1026,15 @@ type AuthBots struct {
 	svc *Service
 }
 
+// Accounts returns the DB-backed control-plane service (nil in file mode or
+// when auth has not been enabled yet).
+func (s *Service) Accounts() *accounts.Service {
+	if s == nil {
+		return nil
+	}
+	return s.accounts
+}
+
 // AuthBots returns the bot-facing surface of this service.
 func (s *Service) AuthBots() *AuthBots {
 	if s.users == nil {

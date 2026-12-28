@@ -26,7 +26,9 @@ import (
 	"github.com/maibot/maibot/internal/common/i18n"
 	"github.com/maibot/maibot/internal/common/logger"
 	"github.com/maibot/maibot/internal/config"
+	"github.com/maibot/maibot/internal/llm"
 	"github.com/maibot/maibot/internal/platformio"
+	"github.com/maibot/maibot/internal/wzai"
 )
 
 // 控制台平台的身份常量。
@@ -421,6 +423,59 @@ func (c *Console) sequence() int64 { return c.seq.Add(1) }
 
 // ---- 与 wiring / platform IO 的接线 ----
 
+type groupContextOverride struct {
+	personality   string
+	replyStyle    string
+	memoryEnabled *bool
+}
+
+// applySessionOverrides records per-session group model overrides and the
+// canonical user key (IM identity merge) before the message enters the
+// pipeline, and updates an already live runtime if present.
+func (w *wiring) applySessionOverrides(msg *datamodel.SessionMessage) {
+	if msg == nil || msg.SessionID == "" {
+		return
+	}
+	if ov := msg.ModelOverride; ov != nil && (ov.Provider != "" || ov.BaseURL != "" || ov.Model != "" || ov.APIKey != "") {
+		cp := llm.ModelOverride{Provider: ov.Provider, BaseURL: ov.BaseURL, Model: ov.Model, APIKey: ov.APIKey}
+		w.modelOverrides.Store(msg.SessionID, cp)
+		if v, ok := w.liveRuntimes.Load(msg.SessionID); ok {
+			if rt, ok := v.(*wzai.Runtime); ok && rt != nil {
+				rt.SetModelOverride(&cp)
+			}
+		}
+	} else {
+		w.modelOverrides.Delete(msg.SessionID)
+		if v, ok := w.liveRuntimes.Load(msg.SessionID); ok {
+			if rt, ok := v.(*wzai.Runtime); ok && rt != nil {
+				rt.SetModelOverride(nil)
+			}
+		}
+	}
+	canonical := strings.TrimSpace(msg.CanonicalUserID)
+	if canonical != "" {
+		w.sessionCanonical.Store(msg.SessionID, canonical)
+	} else {
+		w.sessionCanonical.Delete(msg.SessionID)
+	}
+	if msg.GroupPersonality != "" || msg.GroupReplyStyle != "" || msg.GroupMemoryEnabled != nil {
+		cp := groupContextOverride{personality: msg.GroupPersonality, replyStyle: msg.GroupReplyStyle}
+		if msg.GroupMemoryEnabled != nil {
+			v := *msg.GroupMemoryEnabled
+			cp.memoryEnabled = &v
+		}
+		w.sessionGroupCtx.Store(msg.SessionID, cp)
+	} else {
+		w.sessionGroupCtx.Delete(msg.SessionID)
+	}
+	if v, ok := w.liveRuntimes.Load(msg.SessionID); ok {
+		if rt, ok := v.(*wzai.Runtime); ok && rt != nil {
+			rt.SetCanonicalUserID(canonical)
+			rt.SetGroupContext(msg.GroupPersonality, msg.GroupReplyStyle, msg.GroupMemoryEnabled)
+		}
+	}
+}
+
 // dispatchInbound 把一条入站消息送入聊天流水线与心流（wiring 与终端共用）。
 //
 // 权限联动：每次入站消息刷新对应会话的主体身份，
@@ -435,6 +490,7 @@ func (w *wiring) dispatchInbound(ctx context.Context, msg *datamodel.SessionMess
 		}
 	}
 
+	w.applySessionOverrides(msg)
 	// 刷新主体身份（本地控制台消息视为本机来源，权限最高）。
 	isLocal := strings.EqualFold(msg.Platform, "console")
 	w.updateRuntimePrincipal(msg.SessionID, msg.Platform,

@@ -53,6 +53,9 @@ type Service struct {
 
 	mu  sync.Mutex
 	box *secretcrypto.Box
+
+	groupCacheMu sync.RWMutex
+	groupCache   map[string]*groupSettingCacheEntry
 }
 
 // New creates a Service and ensures baseline rows (default groups, default

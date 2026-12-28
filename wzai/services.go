@@ -479,6 +479,14 @@ func (r *Runtime) startWebUI(addr string) {
 		r.logger.Warn("webui initialized with empty user store",
 			"hint", "configure the root password at /auth/login (first login) or via .auth bind")
 	}
+	// 幂等引导默认 Agent：无 agents 时创建 default，已有单 Agent 视为默认。
+	if acc := webuiSvc.Accounts(); acc != nil {
+		if def, derr := acc.EnsureDefaultAgent(); derr != nil {
+			r.logger.Warn("default agent bootstrap skipped", "err", derr)
+		} else if def != nil {
+			r.logger.Info("default agent ready", "agent_id", def.ID, "name", def.Name)
+		}
+	}
 
 	// hook log stream into framework logger so webui shows live lines
 	if r.logFanout != nil {

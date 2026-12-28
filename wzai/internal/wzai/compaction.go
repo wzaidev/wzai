@@ -281,7 +281,7 @@ func (rt *Runtime) compactHistoryIfNeeded(ctx context.Context) {
 			// 未到达阈值：检查是否进入了后台预压缩带宽（Hermes prepared_compaction 对齐）。
 			// 外接 Planner 快照可用时由 Planner 自身负责摘要，不启动内置压缩模型后台预备。
 			if rt.preparedCompactor != nil && manager != nil && !usePlannerSnapshot {
-				rt.preparedCompactor.MaybeStartTryPrepare(ctx, manager, working, current, threshold, summaryMaxChars)
+				rt.preparedCompactor.MaybeStartTryPrepare(rt.modelOverrideContext(ctx), manager, working, current, threshold, summaryMaxChars)
 			}
 		}
 	} else {
@@ -406,6 +406,7 @@ func (rt *Runtime) summarizeContext(ctx context.Context, manager *llm.Manager, i
 		// 压缩需要确定性：温度压到 0。
 		Temperature: floatPtr(0),
 	}
+	callCtx = rt.modelOverrideContext(callCtx)
 	resp, _, err := manager.CompleteWithQuality(callCtx, compactionTaskSlot(manager), req)
 	if err != nil {
 		return "", wzaiCtx.ConversationState{}, err

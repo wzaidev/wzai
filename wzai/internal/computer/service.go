@@ -185,6 +185,14 @@ func (s *Service) Stop(ctx context.Context) error {
 	return err
 }
 
+// SetEnabled toggles the availability flag at runtime (used when an agent has
+// enabled SSH sandbox targets even though the local sandbox config is off).
+func (s *Service) SetEnabled(enabled bool) {
+	s.mu.Lock()
+	s.cfg.Enabled = enabled
+	s.mu.Unlock()
+}
+
 // Available 判断沙盒是否可用（对应 Python 版 require_enabled 的前置判断）。
 func (s *Service) Available() bool {
 	s.mu.Lock()

@@ -360,6 +360,9 @@ func OrderCapability(models []config.ModelInfo) []config.ModelInfo {
 // 按 auto 策略排序、跳过熔断模型、调用后记录健康度、
 // 支持软超时（firstTokenTimeout 之前无响应则切换下一个模型）。
 func (m *Manager) CompleteWithQuality(ctx context.Context, taskName string, req *ChatRequest) (*ChatResponse, config.ModelInfo, error) {
+	if ov, ok := ModelOverrideFrom(ctx); ok {
+		return m.completeOverride(ctx, taskName, ov, req)
+	}
 	cfg := m.Config()
 	if cfg == nil {
 		return nil, config.ModelInfo{}, errNoModels

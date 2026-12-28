@@ -14,6 +14,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/maibot/maibot/internal/accounts"
 	"github.com/maibot/maibot/internal/agent"
 	"github.com/maibot/maibot/internal/authz"
 	"github.com/maibot/maibot/internal/chat/chatutils"
@@ -78,6 +79,17 @@ type wiring struct {
 	noteSvc      *notes.Service
 	skillSvc     *skills.Service
 	computerSvc  *computer.Service
+	// sandboxMgr 把当前 Agent 的 SSH sandbox_targets 接入电脑工具执行器。
+	sandboxMgr *computer.SandboxManager
+	// accountsSvc 是控制面服务（可 nil：非数据库/旧模式）。
+	accountsSvc *accounts.Service
+	// activeAgentID 是当前单活跃 Agent（多 Agent 并发运行时尚未支持）。
+	activeAgentID uint
+	// modelOverrides / sessionCanonical 保存 per-session 群级模型覆盖与
+	// canonical 用户键，供新建 Runtime 时注入。
+	modelOverrides   sync.Map // sessionID -> llm.ModelOverride
+	sessionCanonical sync.Map // sessionID -> string
+	sessionGroupCtx  sync.Map // sessionID -> groupContextOverride
 	// agentSvc 是**外接 Agent**（ACP）服务。
 	//
 	// ⚠️ 以前它只在 `app.go` 里被 new 出来并 Start ✓，
@@ -118,7 +130,8 @@ type wiring struct {
 
 // buildWiring 创建并连接各组件。
 func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
-	emojiMgr *emoji.Manager, memorySvc *memory.Service, llmMgr *llm.Manager, fileSvc *files.Service) (*wiring, error) {
+	emojiMgr *emoji.Manager, memorySvc *memory.Service, llmMgr *llm.Manager, fileSvc *files.Service,
+	activeAgentID uint) (*wiring, error) {
 	cfg := cfgMgr.Config()
 	log := logger.Get("main.wiring")
 	w := &wiring{cfg: cfgMgr, llm: llmMgr, memorySvc: memorySvc, filesSvc: fileSvc, gdb: gdb, log: log}
@@ -145,6 +158,28 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 		log.Warnf("守嘴守卫拦截: %s", reason)
 	})
 
+	// 0.0.9 控制面（可多 Agent 数据隔离）：初始化账号服务并确保默认 Agent。
+	// 失败时保持单 Agent 旧行为，不影响启动。
+	if gdb != nil {
+		if accSvc, aerr := accounts.New(gdb, paths.Data()); aerr != nil {
+			log.Warnf("初始化账号控制面失败（继续单 Agent 模式）: %v", aerr)
+		} else {
+			w.accountsSvc = accSvc
+			if w.activeAgentID == 0 {
+				w.activeAgentID = activeAgentID
+			}
+			if w.activeAgentID == 0 {
+				if def, derr := accSvc.EnsureDefaultAgent(); derr != nil {
+					log.Warnf("解析默认 Agent 失败: %v", derr)
+				} else if def != nil {
+					w.activeAgentID = def.ID
+				}
+			}
+		}
+	} else if activeAgentID != 0 {
+		w.activeAgentID = activeAgentID
+	}
+
 	// 0.1 电脑沙盒（run_command 等干活工具）。
 	w.computerSvc = computer.New(cfg.Computer)
 	// 受保护路径清单：内置 + 用户追加 − 用户移除 ✓。
@@ -155,6 +190,23 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 	if err := w.computerSvc.Start(ctx); err != nil {
 		log.Warnf("电脑沙盒启动失败: %v", err)
 		w.computerSvc = nil
+	}
+	// 0.1.1 SSH 沙盒目标接线（无目标时 MultiExecutor 完全回退到本地执行器）。
+	if w.computerSvc != nil && w.accountsSvc != nil && w.activeAgentID != 0 {
+		local := computer.NewLocalExecutor(w.computerSvc)
+		mgr := computer.NewSandboxManager(w.accountsSvc, w.activeAgentID, local, cfg.Computer, log)
+		baseEnabled := cfg.Computer.Enabled
+		mgr.SetOnTargetsChanged(func(hasTargets bool) {
+			if w.computerSvc != nil {
+				w.computerSvc.SetEnabled(baseEnabled || hasTargets)
+			}
+		})
+		if err := mgr.Refresh(ctx); err != nil {
+			log.Warnf("加载 Agent SSH 沙盒目标失败: %v", err)
+		}
+		w.sandboxMgr = mgr
+		w.computerSvc.SetExecutor(mgr.Multi())
+		w.computerSvc.SetEnabled(baseEnabled || mgr.HasTargets())
 	}
 
 	// 0.2 主动触发器服务（AI 自主定任务）。
@@ -289,6 +341,24 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 			},
 		}
 		rt := wzai.NewRuntime(opts)
+		// 注入 per-session 群级模型覆盖与 canonical 身份键。
+		if ov, ok := w.modelOverrides.Load(sessionID); ok {
+			if o, ok := ov.(llm.ModelOverride); ok {
+				cp := o
+				rt.SetModelOverride(&cp)
+			}
+		}
+		if canon, ok := w.sessionCanonical.Load(sessionID); ok {
+			if s, ok := canon.(string); ok {
+				rt.SetCanonicalUserID(s)
+			}
+		}
+		if gc, ok := w.sessionGroupCtx.Load(sessionID); ok {
+			if v, ok := gc.(groupContextOverride); ok {
+				mem := v.memoryEnabled
+				rt.SetGroupContext(v.personality, v.replyStyle, mem)
+			}
+		}
 		// 注入 Agent 配置：planner_enabled + planner_sessions 命中时 Planner 请求走外接 ACP Planner。
 		rt.SetAgentConfig(cfg.Agent)
 		// 转发消息原始组件：先查 Runtime 历史，再按当前 session_id 回查消息库。

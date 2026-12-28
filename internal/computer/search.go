@@ -56,15 +56,16 @@ func (t searchFilesTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"pattern":     map[string]any{"type": "string"},
-			"target":      map[string]any{"type": "string", "enum": []string{"content", "files"}},
-			"path":        map[string]any{"type": "string"},
-			"file_glob":   map[string]any{"type": "string"},
-			"limit":       map[string]any{"type": "integer"},
-			"offset":      map[string]any{"type": "integer"},
-			"output_mode": map[string]any{"type": "string", "enum": []string{"content", "files_only", "count"}},
-			"order":       map[string]any{"type": "string", "enum": []string{"discovery", "modified"}},
-			"context":     map[string]any{"type": "integer"},
+			"pattern":        map[string]any{"type": "string"},
+			"target":         map[string]any{"type": "string", "enum": []string{"content", "files"}},
+			"path":           map[string]any{"type": "string"},
+			"file_glob":      map[string]any{"type": "string"},
+			"limit":          map[string]any{"type": "integer"},
+			"offset":         map[string]any{"type": "integer"},
+			"output_mode":    map[string]any{"type": "string", "enum": []string{"content", "files_only", "count"}},
+			"order":          map[string]any{"type": "string", "enum": []string{"discovery", "modified"}},
+			"context":        map[string]any{"type": "integer"},
+			"sandbox_target": map[string]any{"type": "string", "description": targetParamSchema},
 		},
 		"required":             []string{"pattern"},
 		"additionalProperties": false,
@@ -134,6 +135,10 @@ func (t searchFilesTool) Execute(ctx context.Context, args map[string]any) (any,
 		pathArg = value
 	}
 
+	ctx, err = applyTargetArg(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// 执行器负责越界检查、匹配器编译与遍历（本地默认实现与原逻辑完全一致）。
 	return t.svc.Executor().SearchFiles(ctx, SearchRequest{
 		Pattern:    pattern,
