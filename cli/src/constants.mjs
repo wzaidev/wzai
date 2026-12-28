@@ -1,4 +1,4 @@
-export const CLI_VERSION = '1.1.1'
+export const CLI_VERSION = '1.2.0'
 
 export const PROVIDERS = {
   deepseek: {

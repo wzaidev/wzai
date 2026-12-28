@@ -4,9 +4,30 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
+### ✨ Added
+
+- **gooq QQ 协议适配器**：内置 `gooq` adapter，支持多实例、PC app profiles、session + appinfo sidecar 持久化、signer 配置（gooq-v1/compat-v2/legacy）、扫码登录二维码、离线/重连、群/私聊消息收发、群成员角色上报、撤回与基础能力；移除旧的 icqq/lcgq 依赖与不可移植 replace；
+- **外置插件权限模型**：插件在 `plugin.register` 声明权限，`terminal` / `network` / `filesystem` 为敏感权限，需 wzai 显式批准后加载/启动；授权记录与审计写入 `data/plugin_permissions.json`，文件损坏 fail closed；宿主 API `host.exec` / `host.http` / `host.readFile/writeFile` 强制校验，`host.call` 校验 slot 归属；
+- **外置插件 WebUI 管理**：`/control/plugins` 页面与外置插件状态/批准/撤销/重载 API；
+- **运行时控制面接线**：默认 Agent 幂等引导与 bot → Agent 路由；群级覆盖（门控/关键词/人格/风格/群记忆开关）与群级模型覆盖（加密 API Key，仅本群生效）；`sandbox_targets` 接入 MultiExecutor/SSH 工具执行；IM 身份 canonical 解析用于跨平台权限与同 Agent 内私聊会话/记忆归属；
+- **Unix 外置插件加载器**：实现 `dlsym` 符号解析、允许 `callFn==0` 的 Go c-shared 插件、导出 `plugin_shutdown`；插件 reload 精确路径匹配；
+- **SSH 沙盒执行层**：`internal/computer` Executor 抽象与纯 Go SSHExecutor（主机密钥校验/known_hosts/指纹、路径限制与符号链接防护、命令/网络/只读策略、大小限制、超时取消），控制面新增 `host_key_fingerprint` / `known_hosts_path` 字段。
+
 ### 🔧 Changed
 
-- 许可证改为 **GNU AGPL v3.0 or later with Additional Terms**（`SPDX-License-Identifier: AGPL-3.0-or-later`）：基础许可替换为 AGPL-3.0-or-later，原 Claude-GPL Condition 与 No Capture Restrictions 作为 Exhibit A 附加条款保留（若附加条款不可执行以 AGPL 基础许可为准）。
+- 许可证改为 **GNU AGPL v3.0 or later with Additional Terms**（`SPDX-License-Identifier: AGPL-3.0-or-later`）：基础许可替换为 AGPL-3.0-or-later，原 Claude-GPL Condition 与 No Capture Restrictions 作为 Exhibit A 附加条款保留（若附加条款不可执行以 AGPL 基础许可为准）；
+- Release 工作流拆分 Linux/Windows 与 macOS：Linux amd64/arm64 与 macOS amd64/arm64 使用 `CGO_ENABLED=1` 构建以支持 native 外置插件，Windows 保持纯 Go + syscall 加载；
+- 依赖更新：gin 1.12.0、go-toml/v2 2.4.3、x/image 0.49.0、x/sys 0.51.0、x/text 0.45.0；Actions setup-go@v7、upload-artifact@v7、download-artifact@v8、upload-pages-artifact@v5、deploy-pages@v5；
+- npm 包 `@wzai/cli` 升级至 1.2.0，首次运行时下载新增系统代理回退（PowerShell / fetch / curl / gh）与 `WZAI_RUNTIME_URL` 覆盖；
+- `/api/auth/status` 公开注册策略信息。
+
+### 🐛 Fixed
+
+- 修复内嵌 core WebUI 阻塞 human 插件初始化、宿主实例目录与账号 DB 路径不一致等问题；
+- 修复 `v1.1.0`/`v1.1.1` 跨平台构建（非 Windows `resumeProcess` 空实现、Linux/macOS 构建矩阵）；
+- 公开认证状态、插件权限审计、群级模型覆盖与多目标 SSH 执行器安全边界测试。
 
 ## [1.1.1] - 2026-12-27
 
