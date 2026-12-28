@@ -18,7 +18,7 @@
 ### 🔧 Changed
 
 - 许可证改为 **GNU AGPL v3.0 or later with Additional Terms**（`SPDX-License-Identifier: AGPL-3.0-or-later`）：基础许可替换为 AGPL-3.0-or-later，原 Claude-GPL Condition 与 No Capture Restrictions 作为 Exhibit A 附加条款保留（若附加条款不可执行以 AGPL 基础许可为准）；
-- Release 工作流拆分 Linux/Windows 与 macOS：Linux amd64/arm64 与 macOS amd64/arm64 使用 `CGO_ENABLED=1` 构建以支持 native 外置插件，Windows 保持纯 Go + syscall 加载；
+- Release 工作流：Linux amd64/arm64 使用 `CGO_ENABLED=1` 构建以支持 native 外置插件，Windows 保持纯 Go + syscall 加载，macOS 发布包使用纯 Go 构建（原生插件需本地 cgo 构建）；
 - 依赖更新：gin 1.12.0、go-toml/v2 2.4.3、x/image 0.49.0、x/sys 0.51.0、x/text 0.45.0；Actions setup-go@v7、upload-artifact@v7、download-artifact@v8、upload-pages-artifact@v5、deploy-pages@v5；
 - npm 包 `@wzai/cli` 升级至 1.2.0，首次运行时下载新增系统代理回退（PowerShell / fetch / curl / gh）与 `WZAI_RUNTIME_URL` 覆盖；
 - `/api/auth/status` 公开注册策略信息。
