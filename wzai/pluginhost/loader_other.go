@@ -12,7 +12,9 @@ package pluginhost
 import "fmt"
 
 // errNotSupported 表示当前平台不支持加载原生插件。
-var errNotSupported = fmt.Errorf("pluginhost: unsupported platform")
+// Unix without cgo builds cannot dlopen/dlclose; build with CGO_ENABLED=1 and
+// a C toolchain to load native plugins.
+var errNotSupported = fmt.Errorf("pluginhost: native plugin loading requires cgo on this platform (build with CGO_ENABLED=1 and a C toolchain)")
 
 // nativeLib 是占位句柄：所有方法都返回 errNotSupported。
 type nativeLib struct {

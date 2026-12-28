@@ -35,6 +35,14 @@
 //   macOS:
 //     clang -shared -fPIC -o plugins_ext/stdin_c.dylib examples/plugins/adapter_stdin_c/adapter_stdin.c
 //
+// Permissions:
+//   This adapter only uses basic capabilities, declared below as
+//   ["adapter","log","events"]. If it needed terminal/network/filesystem it
+//   would declare them in "permissions"; wzai would then hold adapter.start
+//   (pending permission approval) until an administrator grants them in
+//   data/plugin_permissions.json. The host exec/http/fs methods are also
+//   permission-checked on every call.
+//
 // See examples/plugins/README.md for more details.
 
 #include <stdint.h>
@@ -86,6 +94,7 @@ static const char* REGISTER_JSON =
     "\"version\":\"1.0.0\","
     "\"description\":\"External C console adapter (demo)\","
     "\"kind\":\"adapter\","
+    "\"permissions\":[\"adapter\",\"log\",\"events\"],"
     "\"schema\":{"
       "\"instance_fields\":["
         "{\"key\":\"nick\",\"label\":\"Nickname\",\"type\":\"text\",\"default\":\"stdin_c\"}"

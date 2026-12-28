@@ -5,6 +5,7 @@ package pluginhost
 /*
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 // 与 Go 侧 hostAPIRaw / pluginAPIRaw 一一对应的 C 结构体。
 // 布局必须完全一致，否则插件会读到错位的字段。
@@ -127,9 +128,11 @@ func (l *nativeLib) callInitUnsafe(hostAPI *hostAPIRaw) (*pluginAPIRaw, error) {
 	if ret != 0 {
 		return nil, fmt.Errorf("wzai_plugin_init returned %d", ret)
 	}
-	if out == nil || out.callFn == 0 {
+	if out == nil {
 		return nil, fmt.Errorf("plugin returned nil api")
 	}
+	// callFn == 0 is valid: Go -buildmode=c-shared plugins export
+	// plugin_call / plugin_shutdown and rely on symbol lookup by the Handle.
 	return out, nil
 }
 
@@ -148,6 +151,19 @@ func (l *nativeLib) callPlugin(api *pluginAPIRaw, method, payload string) (res s
 
 // callPluginUnsafe 是 callPlugin 的真实实现（假定 panic 已由边界处理）。
 func (l *nativeLib) callPluginUnsafe(api *pluginAPIRaw, method, payload string) (string, error) {
+	if api == nil {
+		return "", fmt.Errorf("plugin %s returned nil api", l.path)
+	}
+	callFn := api.callFn
+	if callFn == 0 {
+		// Go c-shared plugins export plugin_call / plugin_shutdown; resolve
+		// them through the module handle (same as the Windows loader).
+		addr, err := l.lookup("plugin_call")
+		if err != nil {
+			return "", fmt.Errorf("plugin_call not found: %w", err)
+		}
+		callFn = addr
+	}
 	m := C.CString(method)
 	defer C.free(unsafe.Pointer(m))
 	var p *C.char
@@ -155,7 +171,7 @@ func (l *nativeLib) callPluginUnsafe(api *pluginAPIRaw, method, payload string) 
 		p = C.CString(payload)
 		defer C.free(unsafe.Pointer(p))
 	}
-	ret := C.call_plugin(C.uintptr_t(api.callFn), m, p)
+	ret := C.call_plugin(C.uintptr_t(callFn), m, p)
 	if ret == nil {
 		return "", nil
 	}
@@ -163,16 +179,44 @@ func (l *nativeLib) callPluginUnsafe(api *pluginAPIRaw, method, payload string) 
 }
 
 func (l *nativeLib) callShutdown(api *pluginAPIRaw) {
+	if l == nil || api == nil {
+		return
+	}
+	shutFn := api.shutFn
+	if shutFn == 0 {
+		if addr, err := l.lookup("plugin_shutdown"); err == nil {
+			shutFn = addr
+		}
+	}
+	if shutFn == 0 {
+		return
+	}
 	// 关闭插件同样在边界内执行，panic 不允许冒泡。
 	_, _ = pluginBoundary(l.path, "plugin_shutdown", nil, func() (struct{}, error) {
-		if api.shutFn != 0 {
-			C.call_shutdown(C.uintptr_t(api.shutFn))
-		}
+		C.call_shutdown(C.uintptr_t(shutFn))
 		return struct{}{}, nil
 	})
 }
 
-// lookup 在 unix 上是占位：符号地址由插件在 wzai_plugin_init 里直接给出。
 func (l *nativeLib) lookup(name string) (uintptr, error) {
-	return 0, fmt.Errorf("symbol lookup is not supported on unix: %s", name)
+	if l == nil {
+		return 0, fmt.Errorf("plugin library is nil")
+	}
+	if l.handle == nil {
+		return 0, fmt.Errorf("plugin library is closed: %s", l.path)
+	}
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	ptr := C.dlsym(l.handle, cName)
+	if ptr == nil {
+		msg := ""
+		if derr := C.dlerror(); derr != nil {
+			msg = C.GoString(derr)
+		}
+		if msg != "" {
+			return 0, fmt.Errorf("symbol %q not found in %s: %s", name, l.path, msg)
+		}
+		return 0, fmt.Errorf("symbol %q not found in %s", name, l.path)
+	}
+	return uintptr(ptr), nil
 }

@@ -8,11 +8,55 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/wzai/wzai/core"
 	"github.com/wzai/wzai/pluginabi"
 	"github.com/wzai/wzai/pluginhost"
 )
+
+// externalPluginPaths remembers the exact library path each registered
+// external plugin came from, so reload never relies on a name+"*"+ext glob
+// (which could match echo_c or echo2 for plugin "echo").
+var (
+	externalPluginPathsMu sync.Mutex
+	externalPluginPaths   = map[string]map[string]string{} // canonical cwd -> plugin name -> path
+)
+
+func rememberExternalPluginPath(cwd, name, path string) {
+	if name == "" || path == "" {
+		return
+	}
+	key := canonicalCWD(cwd)
+	externalPluginPathsMu.Lock()
+	if externalPluginPaths[key] == nil {
+		externalPluginPaths[key] = map[string]string{}
+	}
+	externalPluginPaths[key][name] = path
+	externalPluginPathsMu.Unlock()
+}
+
+func lookupExternalPluginPath(cwd, name, dir, ext string) (string, bool) {
+	key := canonicalCWD(cwd)
+	externalPluginPathsMu.Lock()
+	recorded := ""
+	if m := externalPluginPaths[key]; m != nil {
+		recorded = m[name]
+	}
+	externalPluginPathsMu.Unlock()
+	if recorded != "" {
+		if _, err := os.Stat(recorded); err == nil {
+			return recorded, true
+		}
+	}
+	// Exact filename match: <name><ext>. Never a glob/prefix match.
+	exact := filepath.Join(dir, name+ext)
+	if _, err := os.Stat(exact); err == nil {
+		return exact, true
+	}
+	return "", false
+}
 
 // externalEntry is one native library discovered in ExternalDir, already
 // registered with its plugin so the kind is known.
@@ -32,6 +76,7 @@ type externalEntry struct {
 // Loading once matters: dlopen/dlclose cycles are expensive and Windows cannot
 // reliably reload a C plugin that was unloaded in the same process.
 func (r *Runtime) scanExternalPlugins() []Plugin {
+	ResetPluginPermissionObservations(r.cwd)
 	dir := r.cfg.ExternalDir
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(r.cwd, dir)
@@ -40,6 +85,8 @@ func (r *Runtime) scanExternalPlugins() []Plugin {
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			r.logger.Warn("external plugin scan failed", "dir", dir, "err", err)
+			observePluginPermissions(r.cwd, "<scan>", dir, "", nil,
+				PluginPermissionStatusError, "external plugin scan failed: "+err.Error())
 		}
 		return nil
 	}
@@ -56,29 +103,76 @@ func (r *Runtime) scanExternalPlugins() []Plugin {
 		handle, err := host.Load(path)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: load: %v", e.Name(), err))
+			observePluginPermissions(r.cwd, e.Name(), path, "", nil,
+				PluginPermissionStatusError, "load: "+err.Error())
 			continue
 		}
 		info, err := handle.Register()
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: register: %v", e.Name(), err))
+			observePluginPermissions(r.cwd, e.Name(), path, "", nil,
+				PluginPermissionStatusError, "register: "+err.Error())
 			handle.Unload()
 			continue
 		}
+		rememberExternalPluginPath(r.cwd, info.Name, path)
+		kind := info.Kind
+		if kind == "" {
+			kind = "plugin"
+		}
 		if r.externalDisabled(info.Name) {
 			r.logger.Info("external plugin disabled by config", "plugin", info.Name)
+			observePluginPermissions(r.cwd, info.Name, path, kind, info.Permissions,
+				PluginPermissionStatusDisabled, "disabled by config")
 			handle.Unload()
 			continue
 		}
 		if info.Kind == "adapter" {
 			if _, exists := core.GetAdapterDefinition(info.Name); exists {
+				if isExternalAdapterRegistered(r.cwd, info.Name) {
+					// Already registered by a previous scan; its Start checks
+					// the permission store again, so release the new handle.
+					observePluginPermissions(r.cwd, info.Name, path, "adapter", info.Permissions, "", "")
+					handle.Unload()
+					continue
+				}
 				r.logger.Warn("external adapter shadows existing adapter name, skipped", "adapter", info.Name)
+				observePluginPermissions(r.cwd, info.Name, path, "adapter", info.Permissions,
+					PluginPermissionStatusError, "adapter name shadows existing adapter")
 				handle.Unload()
 				continue
 			}
+			// registerExternalAdapter evaluates permissions and registers a
+			// definition whose Start is blocked until approval; the adapter's
+			// adapter.start RPC is never invoked while pending.
 			r.registerExternalAdapter(info, handle)
 			continue
 		}
-		plugins = append(plugins, r.wrapExternalPlugin(info, handle))
+		// During a rescan after permission approval, plugins that are already
+		// loaded are left untouched; release the freshly opened handle.
+		r.pluginMu.Lock()
+		_, alreadyLoaded := r.plugins[info.Name]
+		r.pluginMu.Unlock()
+		if alreadyLoaded {
+			observePluginPermissions(r.cwd, info.Name, path, kind, info.Permissions, "", "")
+			handle.Unload()
+			continue
+		}
+		outcome := evaluatePluginPermissions(r.cwd, info.Name, info.Permissions)
+		if outcome.StoreError != nil {
+			r.logger.Warn("plugin permission store unreadable; failing closed",
+				"plugin", info.Name, "err", outcome.StoreError)
+		}
+		if len(outcome.Missing) > 0 {
+			r.logger.Warn("external plugin awaiting permission approval",
+				"plugin", info.Name, "pending_permissions", outcome.Missing)
+			observePluginPermissions(r.cwd, info.Name, path, kind, info.Permissions, "",
+				"awaiting approval for: "+strings.Join(outcome.Missing, ", "))
+			// Do not run setup or keep the library loaded while blocked.
+			handle.Unload()
+			continue
+		}
+		plugins = append(plugins, r.wrapExternalPluginWithPath(info, handle, path))
 	}
 
 	// One consolidated report instead of N interleaved stack traces
@@ -115,6 +209,24 @@ func (r *Runtime) loadExternalPlugins() ([]Plugin, error) {
 // Events are forwarded to the plugin over JSON-RPC as serialized *core.Event;
 // plugin->host calls (reply/send/log/getConfig/getService) are served here.
 func (r *Runtime) wrapExternalPlugin(info pluginhost.PluginInfo, handle *pluginhost.Handle) Plugin {
+	return r.wrapExternalPluginWithPath(info, handle, "")
+}
+
+func (r *Runtime) wrapExternalPluginWithPath(info pluginhost.PluginInfo, handle *pluginhost.Handle, path string) Plugin {
+	if path != "" {
+		rememberExternalPluginPath(r.cwd, info.Name, path)
+	}
+	initOutcome := r.applyPermissionsToHandle(info, handle)
+	if initOutcome.StoreError != nil {
+		r.logger.Warn("plugin permission store unreadable; failing closed",
+			"plugin", info.Name, "err", initOutcome.StoreError)
+	}
+	if r.externalDisabled(info.Name) {
+		observePluginPermissions(r.cwd, info.Name, path, "plugin", info.Permissions,
+			PluginPermissionStatusDisabled, "disabled by config")
+	} else {
+		observePluginPermissions(r.cwd, info.Name, path, "plugin", info.Permissions, "", "")
+	}
 	priority := 0
 	if r.cfg != nil && r.cfg.External != nil {
 		if ec, ok := r.cfg.External[info.Name]; ok {
@@ -209,6 +321,27 @@ func (r *Runtime) wrapExternalPlugin(info pluginhost.PluginInfo, handle *pluginh
 	})
 
 	p.Setup = func(ctx *Context) (func(), error) {
+		// Re-evaluate permissions at setup time so a grant persisted after
+		// wrapping (or after a pending scan) takes effect on reload/start.
+		outcome := r.applyPermissionsToHandle(info, handle)
+		if r.externalDisabled(info.Name) {
+			observePluginPermissions(r.cwd, info.Name, path, "plugin", info.Permissions,
+				PluginPermissionStatusDisabled, "disabled by config")
+			handle.Unload()
+			return nil, fmt.Errorf("external plugin %s is disabled by config", info.Name)
+		}
+		observePluginPermissions(r.cwd, info.Name, path, "plugin", info.Permissions, "", "")
+		if len(outcome.Missing) > 0 {
+			r.logger.Warn("external plugin blocked by permissions",
+				"plugin", info.Name, "pending_permissions", outcome.Missing)
+			handle.Unload()
+			return nil, fmt.Errorf("external plugin %s permission blocked: missing %s",
+				info.Name, strings.Join(outcome.Missing, ", "))
+		}
+		if outcome.StoreError != nil {
+			r.logger.Warn("plugin permission store unreadable",
+				"plugin", info.Name, "err", outcome.StoreError)
+		}
 		cfgJSON, _ := json.Marshal(r.externalConfig(info.Name))
 		if err := handle.Setup(cfgJSON); err != nil {
 			// No cleanup will be registered when setup fails; release the
@@ -314,30 +447,59 @@ func (r *Runtime) reloadExternalPlugin(name string) error {
 	if entry.builtin {
 		return fmt.Errorf("builtin plugin %q cannot be reloaded", name)
 	}
-	// find its file
+	if r.externalDisabled(name) {
+		return fmt.Errorf("plugin %q is disabled by config", name)
+	}
+	// Locate the exact library path before unloading the old instance so a
+	// missing file leaves the currently loaded plugin untouched.
 	dir := r.cfg.ExternalDir
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(r.cwd, dir)
 	}
+	ext := pluginFileExt()
+	path, found := lookupExternalPluginPath(r.cwd, name, dir, ext)
+	if !found {
+		return fmt.Errorf("plugin file for %q not found at exact path %s",
+			name, filepath.Join(dir, name+ext))
+	}
 	if err := r.unloadPlugin(name); err != nil {
 		return err
 	}
-	ext := pluginFileExt()
-	candidates, _ := filepath.Glob(filepath.Join(dir, name+"*"+ext))
-	if len(candidates) == 0 {
-		return fmt.Errorf("plugin file for %q not found in %s", name, dir)
-	}
 	host := pluginhost.New(r.logger)
-	handle, err := host.Load(candidates[0])
+	handle, err := host.Load(path)
 	if err != nil {
+		observePluginPermissions(r.cwd, name, path, "plugin", nil,
+			PluginPermissionStatusError, "reload load: "+err.Error())
 		return err
 	}
 	info, err := handle.Register()
 	if err != nil {
 		handle.Unload()
+		observePluginPermissions(r.cwd, name, path, "plugin", nil,
+			PluginPermissionStatusError, "reload register: "+err.Error())
 		return err
 	}
-	return r.loadPlugin(r.wrapExternalPlugin(info, handle), false, nil)
+	rememberExternalPluginPath(r.cwd, info.Name, path)
+	if info.Name != name {
+		rememberExternalPluginPath(r.cwd, info.Name, path)
+	}
+	outcome := r.applyPermissionsToHandle(info, handle)
+	if len(outcome.Missing) > 0 {
+		r.logger.Warn("external plugin awaiting permission approval on reload",
+			"plugin", info.Name, "pending_permissions", outcome.Missing)
+		observePluginPermissions(r.cwd, info.Name, path, "plugin", info.Permissions, "", "")
+		handle.Unload()
+		return fmt.Errorf("external plugin %s permission blocked: missing %s",
+			info.Name, strings.Join(outcome.Missing, ", "))
+	}
+	wrapped := r.wrapExternalPluginWithPath(info, handle, path)
+	if err := r.loadPlugin(wrapped, false, nil); err != nil {
+		if !handle.Closed() {
+			handle.Unload()
+		}
+		return err
+	}
+	return nil
 }
 
 func pluginFileExt() string {

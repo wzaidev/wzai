@@ -33,6 +33,11 @@ type PluginInfo struct {
 	Kind string `json:"kind,omitempty"`
 	// Schema is the adapter config schema (json object) when Kind == "adapter".
 	Schema json.RawMessage `json:"schema,omitempty"`
+	// Permissions declares the capabilities the plugin intends to use.
+	// Empty means a legacy plugin: basic non-sensitive host APIs stay
+	// available, sensitive capabilities (terminal/network/filesystem) are
+	// denied by default until explicitly granted by wzai.
+	Permissions []string `json:"permissions,omitempty"`
 }
 
 // HostCallHandler serves plugin -> host requests.
@@ -51,6 +56,13 @@ type Handle struct {
 	nextID       atomic.Uint64
 	hostSlot     uint64
 	callPluginFn func(method, payload string) (string, error) // in-memory override
+
+	// Permission state. Basic (non-sensitive) capabilities remain available
+	// for backward compatibility; sensitive capabilities require the matching
+	// entry in grantedPerms (set by the loader after wzai approval).
+	declaredPerms map[string]bool
+	grantedPerms  map[string]bool
+	sandbox       SandboxConfig
 
 	// shutdownOnce / unloadOnce make plugin.shutdown and Unload exactly-once.
 	shutdownOnce sync.Once
@@ -103,7 +115,7 @@ func (h *Host) Load(path string) (*Handle, error) {
 	if err != nil {
 		return nil, err
 	}
-	handle := &Handle{path: path, lib: lib, logger: h.logger}
+	handle := &Handle{path: path, lib: lib, logger: h.logger, sandbox: defaultSandboxConfig()}
 
 	// The host API we hand to the plugin. Function pointers can't cross
 	// the C boundary directly from Go without cgo callbacks, so we use a
@@ -211,6 +223,9 @@ func (x *Handle) Register() (PluginInfo, error) {
 	}
 	x.mu.Lock()
 	x.info = info
+	if len(info.Permissions) > 0 {
+		x.declaredPerms = permissionSet(info.Permissions)
+	}
 	x.mu.Unlock()
 	return info, nil
 }
@@ -412,18 +427,26 @@ func (x *Handle) dispatchHostCall(payload string) (string, error) {
 	if target == nil {
 		return "", fmt.Errorf("host.call: invalid slot %d", reqPayload.Slot)
 	}
-	target.mu.Lock()
-	fn := target.onCall
-	target.mu.Unlock()
-	if fn == nil {
-		return "", fmt.Errorf("host.call: no host call handler for slot %d", reqPayload.Slot)
+	// The host.call fallback must not allow one plugin to address another
+	// plugin's host slot (and thereby borrow its granted permissions).
+	if x.hostSlot == 0 || reqPayload.Slot != x.hostSlot {
+		return "", fmt.Errorf("host.call: invalid slot %d", reqPayload.Slot)
 	}
 	req := pluginabi.RPCRequest{
 		ID:      reqPayload.ID,
 		Method:  reqPayload.Method,
 		Payload: reqPayload.Payload,
 	}
-	resp := invokeHostCall(fn, req, target.logger, target.pluginName())
+	resp, handled := target.builtinHostResponse(req)
+	if !handled {
+		target.mu.Lock()
+		fn := target.onCall
+		target.mu.Unlock()
+		if fn == nil {
+			return "", fmt.Errorf("host.call: no host call handler for slot %d", reqPayload.Slot)
+		}
+		resp = invokeHostCall(fn, req, target.logger, target.pluginName())
+	}
 	raw, err := json.Marshal(resp)
 	if err != nil {
 		return "", fmt.Errorf("host.call: encode response: %w", err)
@@ -447,13 +470,20 @@ func (x *Handle) pluginName() string {
 // 宿主侧的回调同样属于「插件可触发的代码路径」，因此这里也做 panic 兜底：
 // 一个插件在处理 host.reply 时崩溃，不应该连带其它插件的调用一起失败。
 func (x *Handle) serveHostCalls(reqs []pluginabi.RPCRequest) {
-	x.mu.Lock()
-	fn := x.onCall
-	x.mu.Unlock()
-	if fn == nil {
-		return
-	}
 	for _, req := range reqs {
+		if resp, handled := x.builtinHostResponse(req); handled {
+			if resp.Error != "" && x.logger != nil {
+				x.logger.Warn("plugin host call rejected",
+					"plugin", x.pluginName(), "method", req.Method, "err", resp.Error)
+			}
+			continue
+		}
+		x.mu.Lock()
+		fn := x.onCall
+		x.mu.Unlock()
+		if fn == nil {
+			continue
+		}
 		// 每次调用独立 recover：单个请求出错不影响后续请求。
 		_ = invokeHostCall(fn, req, x.logger, x.pluginName())
 	}
@@ -497,13 +527,20 @@ func hostCall(slot uint64, method, payload string) (out string) {
 	if err := json.Unmarshal([]byte(payload), &req); err != nil {
 		req = pluginabi.RPCRequest{Method: method, Payload: json.RawMessage(payload)}
 	}
+	if req.Method == "" {
+		req = pluginabi.RPCRequest{Method: method, Payload: json.RawMessage(payload)}
+	}
+	if resp, handled := x.builtinHostResponse(req); handled {
+		raw, _ := json.Marshal(resp)
+		return string(raw)
+	}
 	x.mu.Lock()
 	fn := x.onCall
 	x.mu.Unlock()
 	if fn == nil {
 		return ""
 	}
-	resp := fn(req)
+	resp := invokeHostCall(fn, req, x.logger, x.pluginName())
 	raw, _ := json.Marshal(resp)
 	return string(raw)
 }

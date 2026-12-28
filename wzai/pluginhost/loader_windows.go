@@ -192,11 +192,21 @@ func (l *nativeLib) callPluginUnsafe(api *pluginAPIRaw, method, payload string) 
 }
 
 func (l *nativeLib) callShutdown(api *pluginAPIRaw) {
+	if l == nil || api == nil {
+		return
+	}
+	shutFn := api.shutFn
+	if shutFn == 0 {
+		if addr, err := l.lookup("plugin_shutdown"); err == nil {
+			shutFn = addr
+		}
+	}
+	if shutFn == 0 {
+		return
+	}
 	// 关闭插件同样在边界内执行，panic 不允许冒泡。
 	_, _ = pluginBoundary(l.path, "plugin_shutdown", nil, func() (struct{}, error) {
-		if api.shutFn != 0 {
-			syscall.SyscallN(api.shutFn)
-		}
+		syscall.SyscallN(shutFn)
 		return struct{}{}, nil
 	})
 }

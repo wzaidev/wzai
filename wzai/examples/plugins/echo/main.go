@@ -40,6 +40,11 @@ func handleCall(method, payload string) string {
 			"version":     pluginVersion,
 			"description": "Echo bot plugin (external)",
 			"events":      []string{"message"},
+			// Basic permissions only. Adding a sensitive permission such as
+			// "terminal", "network" or "filesystem" makes wzai hold this
+			// plugin pending until an administrator approves it in
+			// data/plugin_permissions.json (see examples/plugins/README.md).
+			"permissions": []string{"events", "send_message"},
 		})
 	case "plugin.setup":
 		fmt.Println("[echo] setup:", payload)

@@ -8,6 +8,8 @@ import (
 // without loading a native library. Used by tests and by the example bot
 // when built without CGO.
 type InMemoryPlugin struct {
+	// Info optionally describes the in-memory plugin (name/permissions).
+	Info PluginInfo
 	info PluginInfo
 	// Handle is called for each plugin->host or host->plugin call.
 	Handle func(method string, payload json.RawMessage) (json.RawMessage, error)
@@ -17,7 +19,12 @@ type InMemoryPlugin struct {
 // It lets us exercise the full JSON-RPC round-trip (register/setup/dispatch)
 // without a native compiler on the host.
 func NewInMemory(imp *InMemoryPlugin) *Handle {
-	h := &Handle{info: imp.info}
+	info := imp.info
+	if info.Name == "" && info.Kind == "" && len(info.Permissions) == 0 {
+		info = imp.Info
+	}
+	h := &Handle{info: info, sandbox: defaultSandboxConfig()}
+	h.setDeclaredPermissions(info.Permissions)
 	// Register a host slot just like Host.Load does, so in-memory plugins can
 	// use the same host.call bridge as native ones.
 	h.hostSlot = newHostSlot(h)

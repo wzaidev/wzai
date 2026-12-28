@@ -27,6 +27,16 @@ const (
 	MethodHostGetConfig       = "host.getConfig"
 	MethodHostGetPluginConfig = "host.getPluginConfig"
 	MethodHostGetService      = "host.getService"
+
+	// Sensitive host capabilities. These are only served when the handle has
+	// been explicitly granted the matching permission.
+	MethodHostExec      = "host.exec"
+	MethodHostTerminal  = "host.terminal" // alias of host.exec
+	MethodHostHTTP      = "host.http"
+	MethodHostNetwork   = "host.network" // alias of host.http
+	MethodHostReadFile  = "host.readFile"
+	MethodHostWriteFile = "host.writeFile"
+	MethodHostFS        = "host.fs" // {"op":"read"|"write", ...}
 	// MethodHostCall is the no-cgo fallback bridge for plugin -> host calls.
 	// Payload: {"slot":N,"id":"...","method":"host.log","payload":{...}}.
 	// The host routes it to the onCall handler registered for slot and returns

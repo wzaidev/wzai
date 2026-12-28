@@ -3,8 +3,10 @@ package wzai
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/wzai/wzai/core"
@@ -17,8 +19,41 @@ import (
 // Deprecated: use scanExternalPlugins.
 func (r *Runtime) loadExternalAdapters() {}
 
+var (
+	externalAdaptersMu         sync.Mutex
+	externalAdaptersRegistered = map[string]map[string]bool{} // canonical cwd -> adapter name
+)
+
+func markExternalAdapterRegistered(cwd, name string) {
+	key := canonicalCWD(cwd)
+	externalAdaptersMu.Lock()
+	if externalAdaptersRegistered[key] == nil {
+		externalAdaptersRegistered[key] = map[string]bool{}
+	}
+	externalAdaptersRegistered[key][name] = true
+	externalAdaptersMu.Unlock()
+}
+
+func isExternalAdapterRegistered(cwd, name string) bool {
+	key := canonicalCWD(cwd)
+	externalAdaptersMu.Lock()
+	ok := externalAdaptersRegistered[key][name]
+	externalAdaptersMu.Unlock()
+	return ok
+}
+
 // registerExternalAdapter wraps a dll Handle as a core.AdapterDefinition.
 func (r *Runtime) registerExternalAdapter(info pluginhost.PluginInfo, handle *pluginhost.Handle) {
+	outcome := r.applyPermissionsToHandle(info, handle)
+	observePluginPermissions(r.cwd, info.Name, "", "adapter", info.Permissions, "", "")
+	if outcome.StoreError != nil && r.logger != nil {
+		r.logger.Warn("plugin permission store unreadable; failing closed",
+			"adapter", info.Name, "err", outcome.StoreError)
+	}
+	if len(outcome.Missing) > 0 && r.logger != nil {
+		r.logger.Warn("external adapter awaiting permission approval",
+			"adapter", info.Name, "pending_permissions", outcome.Missing)
+	}
 	def := core.AdapterDefinition{
 		Name:       info.Name,
 		Version:    info.Version,
@@ -43,6 +78,8 @@ func (r *Runtime) registerExternalAdapter(info pluginhost.PluginInfo, handle *pl
 			return &externalAdapter{
 				name:   info.Name,
 				handle: handle,
+				info:   info,
+				owner:  r,
 				cfg:    actx.Config,
 				logger: actx.Logger,
 			}, nil
@@ -55,13 +92,18 @@ func (r *Runtime) registerExternalAdapter(info pluginhost.PluginInfo, handle *pl
 		}
 	}
 	core.RegisterAdapter(def)
-	r.logger.Info("external adapter registered", "adapter", info.Name, "version", info.Version)
+	markExternalAdapterRegistered(r.cwd, info.Name)
+	if r.logger != nil && len(outcome.Missing) == 0 {
+		r.logger.Info("external adapter registered", "adapter", info.Name, "version", info.Version)
+	}
 }
 
 // externalAdapter drives one loaded dll adapter instance.
 type externalAdapter struct {
 	name   string
 	handle *pluginhost.Handle
+	info   pluginhost.PluginInfo
+	owner  *Runtime
 	cfg    map[string]any
 	logger *slog.Logger
 
@@ -75,6 +117,20 @@ func (a *externalAdapter) Name() string { return a.name }
 func (a *externalAdapter) Start(actx *core.AdapterContext) error {
 	if a.logger == nil {
 		a.logger = slog.Default()
+	}
+	if a.owner != nil {
+		outcome := a.owner.applyPermissionsToHandle(a.info, a.handle)
+		observePluginPermissions(a.owner.cwd, a.name, "", "adapter", a.info.Permissions, "", "")
+		if outcome.StoreError != nil {
+			a.logger.Warn("plugin permission store unreadable; failing closed",
+				"adapter", a.name, "err", outcome.StoreError)
+		}
+		if len(outcome.Missing) > 0 {
+			a.logger.Warn("external adapter blocked by permissions",
+				"adapter", a.name, "pending_permissions", outcome.Missing)
+			return fmt.Errorf("external adapter %s permission blocked: missing %s",
+				a.name, strings.Join(outcome.Missing, ", "))
+		}
 	}
 	a.actx = actx
 	a.mu.Lock()
