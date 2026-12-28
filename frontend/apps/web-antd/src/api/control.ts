@@ -786,3 +786,57 @@ export async function revealAgentSandboxApi(
     { password },
   );
 }
+
+// ---------------------------------------------------------------------------
+// external plugin permissions
+// ---------------------------------------------------------------------------
+
+export interface ExternalPluginInfo {
+  name: string;
+  kind: string;
+  version: string;
+  path: string;
+  status: string;
+  requested_permissions: string[];
+  granted_permissions: string[];
+  missing_permissions?: string[];
+  error?: string;
+  reason?: string;
+  loaded: boolean;
+  reload_required?: boolean;
+  message?: string;
+  approved_by?: string;
+  approved_at?: string;
+  revoked_by?: string;
+  revoked_at?: string;
+  updated_at?: string;
+  last_seen?: string;
+}
+
+export async function getExternalPluginsApi() {
+  return requestClient.get<ExternalPluginInfo[]>('/plugins/external');
+}
+
+export async function grantExternalPluginPermissionsApi(
+  name: string,
+  permissions: string[],
+) {
+  return requestClient.post<ExternalPluginInfo>(
+    `/plugins/external/${encodeURIComponent(name)}/permissions/grant`,
+    { permissions },
+  );
+}
+
+export async function revokeExternalPluginPermissionsApi(
+  name: string,
+  permissions: string[] = [],
+) {
+  return requestClient.post<ExternalPluginInfo>(
+    `/plugins/external/${encodeURIComponent(name)}/permissions/revoke`,
+    { permissions },
+  );
+}
+
+export async function reloadExternalPluginsApi() {
+  return requestClient.post<ExternalPluginInfo[]>('/plugins/external/reload');
+}

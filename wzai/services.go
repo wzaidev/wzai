@@ -332,7 +332,77 @@ func (r *Runtime) webuiBridge() *servicewebui.RuntimeBridge {
 				"groups":    s.Groups,
 			}
 		},
+		ExternalPlugins: func() []servicewebui.ExternalPluginInfo {
+			return r.externalPluginInfos()
+		},
+		GrantPluginPermissions: func(name string, perms []string, actor string) error {
+			return r.GrantPluginPermissions(name, perms, actor)
+		},
+		RevokePluginPermissions: func(name string, perms []string, actor string) error {
+			return r.RevokePluginPermissions(name, perms, actor)
+		},
+		ReloadExternalPlugins: func() error {
+			return r.ReloadExternalPlugins()
+		},
 	}
+}
+
+// externalPluginInfos enriches the permission states reported by the runtime
+// with loaded status/version metadata for the WebUI.
+func (r *Runtime) externalPluginInfos() []servicewebui.ExternalPluginInfo {
+	states, err := r.PluginPermissionStates()
+	if err != nil && r.logger != nil {
+		r.logger.Warn("list plugin permission states failed", "err", err)
+	}
+	loadedPlugins := map[string]servicewebui.PluginInfo{}
+	for _, info := range r.pluginInfos() {
+		if info.External {
+			loadedPlugins[info.Name] = info
+		}
+	}
+	out := make([]servicewebui.ExternalPluginInfo, 0, len(states))
+	for _, st := range states {
+		kind := st.Kind
+		if kind == "" {
+			kind = "plugin"
+		}
+		version := ""
+		loaded := false
+		if info, ok := loadedPlugins[st.Name]; ok {
+			loaded = true
+			version = info.Version
+		}
+		if kind == "adapter" {
+			if def, ok := core.GetAdapterDefinition(st.Name); ok && isExternalAdapterRegistered(r.cwd, st.Name) {
+				version = def.Version
+				loaded = r.AdapterRunning(st.Name)
+			}
+		}
+		errMsg := ""
+		if st.Status == PluginPermissionStatusError {
+			errMsg = st.Reason
+		}
+		out = append(out, servicewebui.ExternalPluginInfo{
+			Name:                 st.Name,
+			Kind:                 kind,
+			Version:              version,
+			Path:                 st.Path,
+			Status:               st.Status,
+			RequestedPermissions: append([]string{}, st.Declared...),
+			GrantedPermissions:   append([]string{}, st.Granted...),
+			MissingPermissions:   append([]string{}, st.Missing...),
+			Error:                errMsg,
+			Reason:               st.Reason,
+			Loaded:               loaded,
+			ApprovedBy:           st.ApprovedBy,
+			ApprovedAt:           st.ApprovedAt,
+			RevokedBy:            st.RevokedBy,
+			RevokedAt:            st.RevokedAt,
+			UpdatedAt:            st.UpdatedAt,
+			LastSeen:             st.LastSeen,
+		})
+	}
+	return out
 }
 
 // healthSummary 汇总框架健康状态（非敏感信息）：human 内核、适配器数量、

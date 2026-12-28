@@ -168,6 +168,38 @@ type RuntimeBridge struct {
 	DedupStats func() map[string]any
 	// Health returns aggregate, non-sensitive health info merged into /api/health.
 	Health func() map[string]any
+	// ExternalPlugins lists external plugin/adapter permission states.
+	ExternalPlugins func() []ExternalPluginInfo
+	// GrantPluginPermissions grants sensitive permissions to an external plugin.
+	GrantPluginPermissions func(name string, perms []string, actor string) error
+	// RevokePluginPermissions revokes permissions from an external plugin.
+	RevokePluginPermissions func(name string, perms []string, actor string) error
+	// ReloadExternalPlugins rescans external plugins and loads newly-approved ones.
+	ReloadExternalPlugins func() error
+}
+
+// ExternalPluginInfo is the webui view of one external plugin/adapter's
+// permission and load state.
+type ExternalPluginInfo struct {
+	Name                 string   `json:"name"`
+	Kind                 string   `json:"kind"`
+	Version              string   `json:"version"`
+	Path                 string   `json:"path"`
+	Status               string   `json:"status"`
+	RequestedPermissions []string `json:"requested_permissions"`
+	GrantedPermissions   []string `json:"granted_permissions"`
+	MissingPermissions   []string `json:"missing_permissions"`
+	Error                string   `json:"error"`
+	Reason               string   `json:"reason,omitempty"`
+	Loaded               bool     `json:"loaded"`
+	ReloadRequired       bool     `json:"reload_required,omitempty"`
+	Message              string   `json:"message,omitempty"`
+	ApprovedBy           string   `json:"approved_by,omitempty"`
+	ApprovedAt           string   `json:"approved_at,omitempty"`
+	RevokedBy            string   `json:"revoked_by,omitempty"`
+	RevokedAt            string   `json:"revoked_at,omitempty"`
+	UpdatedAt            string   `json:"updated_at,omitempty"`
+	LastSeen             string   `json:"last_seen,omitempty"`
 }
 
 // PluginInfo is the webui view of a loaded plugin.
@@ -710,6 +742,10 @@ func (s *Service) Routes() []Route {
 		// ---- plugins ----
 		{"GET /api/plugins", PermPlugins, "已加载插件列表", s.apiLoadedPlugins, false, false},
 		{"GET /api/plugins/pages", PermPlugins, "已注册的插件页面", s.apiPlugins, false, false},
+		{"GET /api/plugins/external", PermPlugins, "外置插件权限与加载状态列表", s.apiExternalPlugins, false, false},
+		{"POST /api/plugins/external/reload", PermPlugins, "重新扫描并加载已批准的外置插件", s.apiReloadExternalPlugins, false, false},
+		{"POST /api/plugins/external/{name}/permissions/grant", PermPlugins, "授予外置插件权限", s.apiGrantExternalPluginPermissions, false, false},
+		{"POST /api/plugins/external/{name}/permissions/revoke", PermPlugins, "撤销外置插件权限", s.apiRevokeExternalPluginPermissions, false, false},
 		{"POST /api/plugins/{name}/reload", PermPlugins, "重载插件（含 builtin）", s.apiReloadPlugin, false, false},
 		{"POST /api/plugins/{name}/disable", PermPlugins, "卸载插件", s.apiDisablePlugin, false, false},
 		{"GET /api/plugins/{name}/config.md", PermPlugins, "读取插件 config.md 表单定义", s.apiPluginConfigMD, false, false},
