@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "wzai 统一运行时工作区（wzai Bot + Human Agent，内嵌 Agent 核心）",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "wzai": "node cli/bin/wzai.mjs",

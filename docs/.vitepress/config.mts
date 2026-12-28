@@ -56,7 +56,7 @@ export default defineConfig({
     ],
     socialLinks: [{ icon: 'github', link: 'https://github.com/wzaidev/wzai' }],
     footer: {
-      message: 'Source-Available License · MIT + No Capture License (MITNC-1.1)',
+      message: 'GNU AGPL v3.0 or later with Additional Terms',
       copyright: 'Copyright © 2026 wzaidev',
     },
     search: {

@@ -13,7 +13,7 @@
   <a href="https://github.com/wzaidev/wzai/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wzaidev/wzai?include_prereleases" /></a>
   <a href="https://www.npmjs.com/package/@wzai/cli"><img alt="npm" src="https://img.shields.io/npm/v/@wzai/cli?color=cb3837&label=npm%20@wzai%2Fcli" /></a>
   <a href="https://wzaidev.github.io/wzai/"><img alt="Docs" src="https://img.shields.io/badge/docs-VitePress-0284c7" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MITNC--1.1%20(Source--Available)-22c55e" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later%20%2B%20Additional%20Terms-22c55e" /></a>
 </p>
 
 ---
@@ -175,4 +175,4 @@ git push origin v1.0.0
 
 欢迎提交 Issue 和 PR。提交信息请使用 gitmoji 风格，例如 `✨ feat(cli): add setup wizard`；详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)：**Source-Available License（非 OSI 开源）**，`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，Copyright © 2026 wzaidev。第三方组件（如 `frontend/` 下的 Vben Admin）保留其原始许可。
+本项目采用 [GNU AGPL v3.0 or later with Additional Terms](LICENSE)：`SPDX-License-Identifier: AGPL-3.0-or-later`，Copyright © 2026 wzaidev。附加条款（Exhibit A）包含 Claude-GPL Condition 与 No Capture Restrictions；若附加条款被认定不可执行，以 AGPL 基础许可为准。第三方组件（如 `frontend/` 下的 Vben Admin）保留其原始许可。

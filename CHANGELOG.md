@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 🔧 Changed
+
+- 许可证改为 **GNU AGPL v3.0 or later with Additional Terms**（`SPDX-License-Identifier: AGPL-3.0-or-later`）：基础许可替换为 AGPL-3.0-or-later，原 Claude-GPL Condition 与 No Capture Restrictions 作为 Exhibit A 附加条款保留（若附加条款不可执行以 AGPL 基础许可为准）。
+
 ## [1.1.1] - 2026-12-27
 
 ### 🐛 Fixed

@@ -67,4 +67,4 @@ npm publish --access public
 
 ## License
 
-[MIT + No Capture License (MITNC-1.1)](https://github.com/wzaidev/wzai/blob/main/LICENSE) — Source-Available License (Not OSI Open Source)。Copyright © 2026 wzaidev。
+[GNU AGPL v3.0 or later with Additional Terms](https://github.com/wzaidev/wzai/blob/main/LICENSE)（`SPDX-License-Identifier: AGPL-3.0-or-later`）。Copyright © 2026 wzaidev。
