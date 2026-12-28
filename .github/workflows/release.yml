@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build release assets
+  linux-windows:
+    name: Build Linux & Windows bundles
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,46 +44,70 @@ jobs:
             exit 1
           fi
 
-      - name: Build platform bundles
+      - name: Install cross C toolchain for Linux arm64 cgo
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build Linux bundles (cgo enabled for native plugins)
         shell: bash
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           mkdir -p dist
           targets=(
-            "linux amd64 tar.gz"
-            "linux arm64 tar.gz"
+            "linux amd64 tar.gz gcc"
+            "linux arm64 tar.gz aarch64-linux-gnu-gcc"
+          )
+          for entry in "${targets[@]}"; do
+            read -r os arch fmt cc <<< "$entry"
+            name="wzai-${TAG}-${os}-${arch}"
+            bundle="dist/${name}"
+            mkdir -p "${bundle}/bin" "${bundle}/resources"
+
+            cp -R wzai/prompts "${bundle}/resources/prompts"
+            cp -R wzai/locales "${bundle}/resources/locales"
+            cp -R templates "${bundle}/templates"
+            cp LICENSE "${bundle}/LICENSE"
+            mkdir -p "${bundle}/cli"
+            cp -R cli/bin cli/src cli/package.json cli/README.md "${bundle}/cli/"
+
+            echo "Building wzai for ${os}/${arch} (CGO_ENABLED=1, CC=${cc})..."
+            (cd wzai && GOOS="$os" GOARCH="$arch" CGO_ENABLED=1 CC="$cc" \
+              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai" ./cmd/wzai)
+
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            rm -rf "${bundle}"
+          done
+
+      - name: Build Windows bundles (pure Go, native plugin loader via syscall)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          targets=(
             "windows amd64 zip"
             "windows arm64 zip"
-            "darwin amd64 tar.gz"
-            "darwin arm64 tar.gz"
           )
           for entry in "${targets[@]}"; do
             read -r os arch fmt <<< "$entry"
             name="wzai-${TAG}-${os}-${arch}"
             bundle="dist/${name}"
             mkdir -p "${bundle}/bin" "${bundle}/resources"
-            exe=""
-            if [ "$os" = "windows" ]; then exe=".exe"; fi
 
-            # 运行时资源：prompts / locales
             cp -R wzai/prompts "${bundle}/resources/prompts"
             cp -R wzai/locales "${bundle}/resources/locales"
-            # 配置模板、许可与 CLI
             cp -R templates "${bundle}/templates"
             cp LICENSE "${bundle}/LICENSE"
             mkdir -p "${bundle}/cli"
             cp -R cli/bin cli/src cli/package.json cli/README.md "${bundle}/cli/"
 
-            echo "Building wzai for ${os}/${arch}..."
+            echo "Building wzai for ${os}/${arch} (CGO_ENABLED=0)..."
             (cd wzai && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
-              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai${exe}" ./cmd/wzai)
+              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai.exe" ./cmd/wzai)
 
-            if [ "$fmt" = "zip" ]; then
-              (cd dist && zip -qr "${name}.zip" "${name}")
-            else
-              tar -C dist -czf "dist/${name}.tar.gz" "${name}"
-            fi
+            (cd dist && zip -qr "${name}.zip" "${name}")
             rm -rf "${bundle}"
           done
 
@@ -93,17 +117,91 @@ jobs:
           mkdir -p dist
           (cd cli && npm pack --pack-destination ../dist)
 
-      - name: Upload build artifacts
+      - name: Upload Linux & Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-assets
+          name: release-assets-linux-windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  darwin:
+    name: Build macOS bundles
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: wzai/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            wzai/go.sum
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify CLI version matches tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('cli/package.json','utf8')).version)")"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} 与 cli/package.json 版本 ${PKG_VERSION} 不一致，请先更新版本号再打标签。"
+            exit 1
+          fi
+
+      - name: Build macOS bundles (cgo enabled for native plugins)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          targets=(
+            "darwin amd64 tar.gz"
+            "darwin arm64 tar.gz"
+          )
+          for entry in "${targets[@]}"; do
+            read -r os arch fmt <<< "$entry"
+            name="wzai-${TAG}-${os}-${arch}"
+            bundle="dist/${name}"
+            mkdir -p "${bundle}/bin" "${bundle}/resources"
+
+            cp -R wzai/prompts "${bundle}/resources/prompts"
+            cp -R wzai/locales "${bundle}/resources/locales"
+            cp -R templates "${bundle}/templates"
+            cp LICENSE "${bundle}/LICENSE"
+            mkdir -p "${bundle}/cli"
+            cp -R cli/bin cli/src cli/package.json cli/README.md "${bundle}/cli/"
+
+            echo "Building wzai for ${os}/${arch} (CGO_ENABLED=1, CC=clang)..."
+            (cd wzai && GOOS="$os" GOARCH="$arch" CGO_ENABLED=1 CC=clang \
+              go build -trimpath -ldflags "-s -w" -o "../${bundle}/bin/wzai" ./cmd/wzai)
+
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            rm -rf "${bundle}"
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-darwin
           path: dist/*
           if-no-files-found: error
           retention-days: 7
 
   npm:
     name: Publish @wzai/cli to npm
-    needs: build
+    needs: [linux-windows, darwin]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -137,7 +235,7 @@ jobs:
 
   publish:
     name: Create GitHub Release
-    needs: build
+    needs: [linux-windows, darwin]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -149,8 +247,9 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
-          name: release-assets
+          pattern: release-assets-*
           path: dist
+          merge-multiple: true
 
       - name: Generate release notes from tag-related commits
         shell: bash
@@ -183,6 +282,7 @@ jobs:
             echo "- 各平台发布包：\`wzai-${TAG}-<os>-<arch>.zip/.tar.gz\`"
             echo "- CLI tarball：\`wzai-cli-*.tgz\`（\`npm install -g ./wzai-cli-*.tgz\`）"
             echo "- 发布包内含统一二进制 \`bin/wzai(.exe)\`（默认启动 Bot + Human Agent，\`wzai core ...\` 提供核心子命令）、\`resources/\`、\`templates/\` 与 \`cli/\`，无需安装 Go 即可运行。"
+            echo "- Linux/macOS 发布二进制以 cgo 构建，可直接加载 native 外置插件；Windows 使用纯 Go 构建 + syscall 动态库加载。"
             echo ""
             echo "### 校验与升级"
             echo ""
