@@ -12,7 +12,7 @@
 - **会话交互** — `ctx.Prompt` / `ctx.WaitFor`：等待用户下一条消息（koishi prompt / karin ctx）
 - **跨适配器去重** — 同一消息经多个适配器/账号上报时只处理一次（`dedup: true`）
 - **服务架构** — 可复用服务层，插件声明式依赖（ai / config / help / screenshot / webui）
-- **适配器** — OneBot v11（forward WS + reverse WS）、icqq、stdin 控制台
+- **适配器** — OneBot v11（forward WS + reverse WS）、gooq（内置 QQ PC 协议，需 gooq signer）、stdin 控制台
 - **AI Skill 系统** — 插件注册 Skill，包含多个 AI 工具（OpenAI-compatible）
 - **配置管理** — 插件独立 JSON 配置，fsnotify 热更新；框架配置热重载
 - **运维命令** — `system` 插件提供 `.adapter` / `.plugin`（list/reload/disable）/ `.log`
@@ -26,7 +26,8 @@ go run .
 ```
 
 首次启动读取 `wzai.yaml`。编辑 `adapters.onebotv11.instances` 接入 NapCat /
-Lagrange / OneBot v11 实现端。
+Lagrange / OneBot v11 实现端，或配置 `adapters.gooq.instances` 使用内置
+gooq 适配器（需要可用的 gooq signer 签名服务）。
 
 ## 项目结构
 
@@ -35,7 +36,7 @@ wzai/
 ├── core/            # 事件/消息/总线/中间件/命令/权限/去重/等待回复/配置/存储
 ├── adapter/
 │   ├── onebotv11/   # OneBot v11（forward + reverse WS）
-│   ├── icqq/        # lcgq 协议栈
+│   ├── gooq/        # 内置 QQ PC 协议适配器（github.com/wzaidev/gooq）
 │   └── stdin/       # 控制台适配器（调试用）
 ├── service/
 │   ├── ai/          # 多 provider AI 服务（OpenAI-compatible）
@@ -187,6 +188,26 @@ adapters:
         port: 3002
         path: /onebot
 ```
+
+gooq 适配器（内置 QQ PC 协议，纯 Go，需要外部 gooq signer；未配置 signer 时登录失败）：
+
+```yaml
+adapters:
+  gooq:
+    instances:
+      - name: qq-main
+        uin: 123456789
+        app: linux                # linux | linux-39038 | linux-46494 | linux-54395 | mac | mac-52892 | mac-52194
+        sign_url: http://127.0.0.1:8080
+        sign_token_env: GOOQ_SIGN_TOKEN   # 或 sign_token / sign_token_file
+        sign_format: gooq-v1      # gooq-v1 | compat-v2 | legacy
+        preload: false
+        session_renewal: false
+        reconnect: true
+        # session_path 留空 = data/gooq/<name>/session.json
+```
+
+多实例使用独立 session 文件；首次登录扫码二维码 URL 会写入日志并可通过实例信息查询。事件支持群/私聊消息（正确填充群角色）、撤回/戳一戳/成员变动等通知；发送支持文本、@、图片、回复、表情，能力支持 `message.send` / `message.recall` / `bot.status`，其余能力返回明确 not supported。详细字段见 `docs/guide/configuration.md`。
 
 ## human 插件（aperson 整体并入 + chat 合并）
 

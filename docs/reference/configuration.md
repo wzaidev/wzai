@@ -59,7 +59,7 @@
 | `plugins` | 启用的内置插件（`system`、`help`、`human` 等） |
 | `plugins_dir` / `external_dir` | 插件与外部动态库目录 |
 | `dedup` | 跨适配器/账号去重 |
-| `adapters` | 适配器实例配置（`stdin`、`onebotv11` 等）；`init` 默认 `{}`，由后台配置或显式 `--adapter` 预置 |
+| `adapters` | 适配器实例配置（`stdin`、`onebotv11`、`gooq` 等）；`init` 默认 `{}`，由后台配置或显式 `--adapter` 预置；`gooq` 需配置 signer 地址与 token，详见配置指南 |
 | `plugin_configs.webui` | wzai WebUI 开关与监听地址（默认 `:8080`） |
 | `plugin_configs.human` | Human Agent 常驻插件配置：实例目录（默认 `"."`）、WebUI、限流/触发、管理员 operators；不可通过 `enabled: false` 关闭，也不支持热卸载/重载 |
 

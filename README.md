@@ -78,7 +78,7 @@ wzai 只有一个运行时二进制 `bin/wzai`，没有独立的 bot / core 部�
 - **`wzai start` / 直接运行 `bin/wzai`**：默认启动 wzai Bot + Human Agent（Agent 核心已内嵌），提供 wzai WebUI（默认 `127.0.0.1:8080`）与 Human Agent WebUI（默认 `127.0.0.1:8010`）。
 - **`human` 是原生常驻核心插件**：与宿主共享部署目录、配置与生命周期，不可禁用/热卸载/热重载；`/api/health` 聚合 human、adapters、WebUI 状态。
 - **`bin/wzai core run`**：高级用法，直接运行原 Agent 核心（适合只需要核心的场景）；这不是另一套部署模式，统一部署目录同样可用。
-- 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS），默认在后台配置；也可用 `--adapter` 显式预置。
+- 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS）、`gooq`（内置 QQ PC 协议适配器，需外部 gooq signer 签名服务），默认在后台配置；也可用 `--adapter` 显式预置。`gooq` 配置详见[配置指南](docs/guide/configuration.md)。
 - 数据库支持 SQLite（默认，`data/wzai.db`）与 PostgreSQL（`[database] type = "postgres"` + `dsn`）。
 - 支持的模型服务商：DeepSeek、OpenAI、OpenRouter、SiliconFlow、Ollama 或自定义 OpenAI 兼容接口。
 
@@ -175,4 +175,4 @@ git push origin v1.0.0
 
 欢迎提交 Issue 和 PR。提交信息请使用 gitmoji 风格，例如 `✨ feat(cli): add setup wizard`；详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-本项目采用 [GNU AGPL v3.0 or later with Additional Terms](LICENSE)：`SPDX-License-Identifier: AGPL-3.0-or-later`，Copyright © 2026 wzaidev。附加条款（Exhibit A）包含 Claude-GPL Condition 与 No Capture Restrictions；若附加条款被认定不可执行，以 AGPL 基础许可为准。第三方组件（如 `frontend/` 下的 Vben Admin）保留其原始许可。
+本项目采用 [GNU AGPL v3.0 or later with Additional Terms](LICENSE)：`SPDX-License-Identifier: AGPL-3.0-or-later`，Copyright © 2026 wzaidev。附加条款（Exhibit A）包含 Claude-GPL Condition 与 No Capture Restrictions；若附加条款被认定不可执行，以 AGPL 基础许可为准。第三方组件保留其原始许可（如 `frontend/` 下的 Vben Admin；内置 `gooq` 适配器依赖 `github.com/wzaidev/gooq`，该依赖为 AGPL-3.0-only）。

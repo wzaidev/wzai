@@ -24,6 +24,24 @@ log_level: info
 dedup: true
 adapters:
   stdin: {}
+  # gooq: built-in pure-Go QQ PC protocol (github.com/wzaidev/gooq).
+  # Requires a gooq signer service; signing is fail-closed (no unsigned login).
+  # gooq:
+  #   instances:
+  #     - name: qq-main
+  #       uin: 123456789
+  #       app: linux              # linux | linux-39038 | linux-46494 | linux-54395 | mac | mac-52892 | mac-52194
+  #       session_path: ""        # default: data/gooq/qq-main/session.json (relative paths resolve under data/)
+  #       device_name: ""         # only used when creating a fresh session
+  #       sign_url: "http://127.0.0.1:8080"
+  #       sign_token: ""          # prefer env GOOQ_SIGN_TOKEN or sign_token_file over committing secrets
+  #       sign_token_file: ""
+  #       sign_token_env: "GOOQ_SIGN_TOKEN"
+  #       sign_format: gooq-v1    # gooq-v1 | compat-v2 | legacy
+  #       preload: false
+  #       session_renewal: false
+  #       reconnect: true
+  #       reconnect_interval_seconds: 3
   # onebotv11:
   #   instances:
   #     # forward: wzai dials the OneBot implementation (NapCat / Lagrange ...)

@@ -132,6 +132,58 @@ adapters:
 
 反向 WS 时把 `protocol` 改为 `ws-reverse`，并配置 `path: "/onebot"`；然后在 OneBot 实现中填写对应的反向 WS 地址与 token。
 
+### 接入 gooq（内置 QQ PC 协议适配器）
+
+`gooq` 适配器基于纯 Go 协议库 [`github.com/wzaidev/gooq`](https://github.com/wzaidev/gooq)，在 wzai 进程内直接登录 QQ PC 协议，不依赖 QQ 客户端进程或 cgo。它需要外部 **gooq signer 签名服务**；签名是 fail-closed 的，未配置 `sign_url` 或缺少 token 时启动/登录会直接失败，不会回退到无签名请求。
+
+```yaml
+adapters:
+  gooq:
+    instances:
+      - name: "qq-main"
+        uin: 123456789
+        app: "linux"                    # linux | linux-39038 | linux-46494 | linux-54395 | mac | mac-52892 | mac-52194
+        session_path: ""                # 留空 = data/gooq/<name>/session.json；相对路径基于部署 data/ 目录
+        device_name: ""                 # 仅首次新建 session 时使用
+        sign_url: "http://127.0.0.1:8080"
+        sign_token: ""                  # 建议留空，改用环境变量或文件
+        sign_token_file: ""             # 例如 .wzai/secrets/gooq.token
+        sign_token_env: "GOOQ_SIGN_TOKEN"
+        sign_format: "gooq-v1"          # gooq-v1 | compat-v2 | legacy
+        preload: false                  # 登录后预加载好友/群/成员
+        session_renewal: false          # opt-in：凭证续期与异常设备验证
+        reconnect: true
+        reconnect_interval_seconds: 3
+```
+
+字段说明：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `name` | 是 | 实例唯一名称（不能含路径分隔符），也是默认 session 目录名 |
+| `uin` | 是 | 机器人 QQ 号；已有 session 时必须与 session 内账号一致 |
+| `app` | 否 | PC 协议 profile，默认 `linux`（即 `linux-39038`） |
+| `session_path` | 否 | 默认 `<部署目录>/data/gooq/<name>/session.json`；相对路径相对 `<部署目录>/data/`，也可用绝对路径；不允许 `..` 逃逸 |
+| `device_name` | 否 | 仅新建 session 时写入，已有 session 不会被改名 |
+| `sign_url` | 是 | gooq signer HTTP(S) 地址，必须为 `http://` 或 `https://` |
+| `sign_token` / `sign_token_file` / `sign_token_env` | 视格式 | 优先级 `sign_token` > `sign_token_file` > 环境变量；`gooq-v1` 与 `legacy` 必须提供 token，`compat-v2` 可留空；token 文件超过 4096 字节会被拒绝 |
+| `sign_format` | 否 | `gooq-v1`（默认）/ `compat-v2` / `legacy` |
+| `preload` | 否 | 登录后预加载联系人；默认 `false` |
+| `session_renewal` | 否 | 默认 `false`；开启后可配合 `renewal_interval_seconds` / `renewal_jitter_seconds` / `renewal_drain_timeout_seconds` / `renewal_timeout_seconds` / `verification_timeout_seconds` |
+| `reconnect` / `reconnect_interval_seconds` | 否 | 登录/连接结束后的重试策略，默认开启、间隔 3 秒 |
+
+多个实例可为不同 QQ 号并行运行，各自使用独立的 session 文件（同时保存 `<session>.appinfo.json` sidecar 记录协议身份）和锁。首次登录没有有效 session 时，gooq 会输出二维码 URL：日志会打印该 URL，WebUI 适配器实例信息 / `bot.status` 的 `qr_url` / `LastQRCode` 也可查询，用手机 QQ 扫码确认后 session 才会落盘。
+
+**WebUI 配置方式**：在 wzai WebUI 的适配器页面选择/添加 `gooq`，在 `instances` 表单中添加上表字段（`sign_token` 为密文字段，`app` / `sign_format` 为下拉选项），保存后运行时会校验配置并热重启该适配器；也可直接编辑 `wzai.yaml` 后由配置监听热重载。默认构建已内置 `gooq` 适配器（`cmd/wzai` 中 blank import 注册），无需额外编译 tag。
+
+能力与限制：
+
+- 事件：群聊/私聊消息（文本、@、图片、回复、表情、语音/视频/文件/转发/卡片等元数据），并正确上报群成员角色 `owner` / `admin` / `member`；撤回、戳一戳、群成员增减、管理员变更、群解散/改名、表情回应、好友/入群请求会转换为 `notice.*` / `request.*` 事件。最终事件时间为秒级 Unix。
+- 发送：支持文本、@（含 @全体）、图片（`Attachment.Data`、本地文件或 http(s) URL，格式 png/jpeg/gif/bmp/webp/tiff）、回复、表情；语音/视频/转发等未实现的段会返回明确的 `not supported` 错误。回复按 gooq 消息 `Sequence` 映射。
+- 能力：`message.send`、`message.recall`（需 `group_id` 或 `user_id`，或对最近收发过的消息 ID 自动查目标）、`bot.status` 已实现；其余标准能力名会返回明确的 not supported 错误。原始 API 支持 `delete_msg`、`get_login_info`、`get_status`。
+- 入站图片目前只上报 gooq 的 `FileID` 元数据，不直接提供下载 URL；出站图片才支持从字节/文件/URL 上传。
+- 未在真实 QQ 账号与真实签名服务上验证登录、收发消息，请先按 gooq 文档部署 signer 并用测试账号验证。
+
 ## bot_config.toml（Human Agent / 核心）
 
 常用字段：
