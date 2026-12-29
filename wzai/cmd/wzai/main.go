@@ -19,7 +19,6 @@ import (
 	humanagent "github.com/wzai/wzai/pkg/agent"
 
 	// builtin adapters (blank imports register them)
-	_ "github.com/wzai/wzai/adapter/gooq"
 	_ "github.com/wzai/wzai/adapter/onebotv11"
 	_ "github.com/wzai/wzai/adapter/stdin"
 

@@ -64,6 +64,14 @@ export function buildControlMenu(
       meta: { icon: 'lucide:users-round', title: '用户管理' },
     });
   }
+  if (isRoot || hasPerm('plugins') || hasPerm('admin')) {
+    children.push({
+      name: 'ControlMarket',
+      path: '/control/market',
+      component: '/control/market/index',
+      meta: { icon: 'lucide:store', title: '插件市场' },
+    });
+  }
   if (isRoot || hasPerm('plugins')) {
     children.push({
       name: 'ControlPlugins',

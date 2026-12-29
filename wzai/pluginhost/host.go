@@ -319,6 +319,27 @@ func (x *Handle) Unload() {
 // 如果不 recover，panic 会沿调用栈冒泡到事件总线 / 主循环，把整个 bot 带崩。
 // 因此在插件调用边界统一 recover，并把 panic 转成 error 上报给调用方与日志。
 func (x *Handle) callPlugin(method, payload string) (res string, err error) {
+	res, err = x.invokePlugin(method, payload)
+	if err != nil {
+		return "", err
+	}
+	if method == pluginabi.MethodHostCall {
+		// Plugin -> host fallback channel returns an RPCResponse document
+		// directly; it is not a plugin response envelope.
+		return res, nil
+	}
+	// Every plugin response may be a protocol envelope carrying a batched
+	// "host" array, an "error", and/or a "result". Handling it uniformly makes
+	// adapter.* responses (start/send/stop/...) deliver adapter.emit host
+	// calls just like event.dispatch/plugin.setup.
+	return pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
+		return x.processPluginResponse(method, res)
+	})
+}
+
+// invokePlugin performs the raw plugin call without processing the response
+// envelope. All panics are contained by pluginBoundary.
+func (x *Handle) invokePlugin(method, payload string) (res string, err error) {
 	if x.closed.Load() {
 		return "", fmt.Errorf("plugin closed")
 	}
@@ -353,28 +374,46 @@ func (x *Handle) callPlugin(method, payload string) (res string, err error) {
 
 	// 插件调用边界：任何 panic 都被吞掉并转成错误，绝不让它掀翻宿主。
 	return pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
-		var res string
-		var err error
 		switch {
 		case fn != nil:
 			// 进程内插件实现（InMemoryPlugin 等）。
-			res, err = fn(method, payload)
+			return fn(method, payload)
 		case lib == nil:
 			// 句柄从未成功装载（lib 为空）：必须给出明确错误，
 			// 而不是让 nil 解引用把宿主带崩。
 			return "", fmt.Errorf("plugin %s has no native library loaded", x.pluginName())
 		default:
-			res, err = lib.callPlugin(api, method, payload)
+			return lib.callPlugin(api, method, payload)
 		}
-		if err == nil {
-			// Every plugin response may be a protocol envelope carrying a
-			// batched "host" array, an "error", and/or a "result". Handling it
-			// uniformly makes adapter.* responses (start/send/stop/...) deliver
-			// adapter.emit host calls just like event.dispatch/plugin.setup.
-			res, err = x.processPluginResponse(method, res)
-		}
-		return res, err
 	})
+}
+
+// CallPluginRaw invokes method on the plugin and returns the raw response
+// string of the underlying plugin call without processing the response
+// envelope (no "host" array execution, no "result" unwrapping, no "error"
+// conversion). Callers that need to serialize access to a non-thread-safe
+// native plugin can hold their own lock around this call, release it, and then
+// call ProcessPluginResponse so re-entrant host callbacks cannot deadlock.
+func (x *Handle) CallPluginRaw(method string, payload []byte) (json.RawMessage, error) {
+	res, err := x.invokePlugin(method, string(payload))
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(res), nil
+}
+
+// ProcessPluginResponse handles the optional JSON response envelope returned
+// by CallPluginRaw: it serves the batched "host" array, converts a non-empty
+// "error" field into a Go error and unwraps a non-null "result". This is the
+// same logic used by CallPlugin.
+func (x *Handle) ProcessPluginResponse(method string, res json.RawMessage) (json.RawMessage, error) {
+	out, err := pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
+		return x.processPluginResponse(method, string(res))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(out), nil
 }
 
 // processPluginResponse parses the optional JSON response envelope:

@@ -24,7 +24,10 @@ log_level: info
 dedup: true
 adapters:
   stdin: {}
-  # gooq: built-in pure-Go QQ PC protocol (github.com/wzaidev/gooq).
+  # gooq: OPTIONAL external adapter plugin from wzaidev/wzai-official-extras
+  # (adapters/gooq, separate Go module, AGPL-3.0-only). Install it from the
+  # WebUI plugin market (/control/market) or build the c-shared library and
+  # place gooq.dll/.so/.dylib in plugins_ext/ (or external_dir) first.
   # Requires a gooq signer service; signing is fail-closed (no unsigned login).
   # gooq:
   #   instances:

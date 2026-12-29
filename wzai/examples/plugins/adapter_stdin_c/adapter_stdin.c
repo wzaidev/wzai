@@ -16,15 +16,41 @@
 //     array (proving host calls are served from adapter.* responses too).
 //   - adapter.stop emits bot_disconnected through the response "host" array.
 //   - adapter.instances returns a bare JSON array of AdapterInstanceInfo.
+//   - adapter.poll drains asynchronously queued plugin -> host calls and
+//     returns them in the response "host" array (empty here, demonstrating
+//     compatibility with hosts that poll even when a plugin has no background
+//     events yet).
 //
-// Real stdin reading (limitation):
+// Real stdin reading / async events (limitation and protocol):
 //   A background thread can only call the host when the host supplied a
 //   non-zero host->plugin call_fn in host_api_t (cgo builds do; no-cgo builds
 //   pass 0). With call_fn == 0 the plugin has no way to synchronously call the
 //   host from an arbitrary thread, so this demo does not spawn a reader thread
-//   and instead expects the host to drive it via adapter.* calls. On such
-//   builds a plugin can still queue lines and return them as a "host" array
-//   in its next response, or use the "host.call" method through a host bridge.
+//   and instead expects the host to drive it via adapter.* calls.
+//
+//   Instead, a plugin can keep a thread-safe queue of adapter.emit payloads
+//   (login completion, inbound messages, logs) filled by background threads.
+//   The host calls adapter.poll periodically (CGO_ENABLED=0 hosts included)
+//   and the plugin returns everything currently queued in the standard "host"
+//   response array:
+//
+//     {"host":[
+//       {"id":"evt-1","method":"adapter.emit","payload":{"action":"bot_connected","bot_id":"12345","nickname":"bot"}},
+//       {"id":"evt-2","method":"adapter.emit","payload":{"action":"event","event":{
+//         "kind":"message","type":"message.group","bot_id":"12345",
+//         "message_type":"group","sub_type":"normal","user_id":"2000",
+//         "group_id":"999000","group_name":"Demo","message_id":"55",
+//         "time":1710000000,"raw_message":"hi",
+//         "sender":{"user_id":"2000","nickname":"nick","card":"card","role":"owner"},
+//         "message":[{"type":"text","data":{"text":"hi"}}]
+//       }}}
+//     ],"result":"ok"}
+//
+//   Polling must return quickly when the queue is empty ({"host":[]}); the
+//   host sleeps between polls and never busy-spins. If a legacy plugin does
+//   not implement adapter.poll it may return {"error":"unknown method"} (the
+//   host detects "unsupported"/"unknown method" and stops polling quietly), or
+//   simply return an empty host array.
 //   For a full stdin console adapter see the builtin adapter/stdin package.
 //
 // Build:
@@ -164,6 +190,12 @@ const char* plugin_call(const char* method, const char* payload) {
     }
     if (strcmp(method, "adapter.api") == 0) {
         return "{\"result\":{\"ok\":true}}";
+    }
+    if (strcmp(method, "adapter.poll") == 0) {
+        // Async events would be drained from a thread-safe queue here and
+        // returned in the "host" array; this demo has none queued yet.
+        // Always return quickly so the host poll loop stays idle-friendly.
+        return "{\"host\":[],\"result\":\"ok\"}";
     }
     if (strcmp(method, "plugin.setup") == 0) {
         return "{\"ok\":true}";

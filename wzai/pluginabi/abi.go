@@ -50,6 +50,13 @@ const (
 	MethodAdapterInstances = "adapter.instances" // response: array of instance info
 	MethodAdapterSend      = "adapter.send"      // payload: {bot_id, target, message}
 	MethodAdapterAPI       = "adapter.api"       // payload: {bot_id, action, params}
+	// MethodAdapterPoll drains async plugin -> host calls. Payload is empty or
+	// {}. The response uses the standard envelope:
+	// {"host":[{"id":"...","method":"adapter.emit","payload":{...}}, ...], "result":...}
+	// where each host entry is produced by background adapter threads
+	// (bot_connected / bot_disconnected / event / log). Old plugins may return
+	// an "unsupported"/"unknown method" error; the host then stops polling.
+	MethodAdapterPoll = "adapter.poll"
 
 	// External adapter protocol (plugin -> host)
 	MethodAdapterEmit = "adapter.emit" // payload: {action: bot_connected|bot_disconnected|event|log, ...}

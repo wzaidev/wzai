@@ -64,10 +64,114 @@ The host routes it to the `onCall` handler registered for `slot` and returns an
 
 `adapter_stdin_c` demonstrates `adapter.start` registering a bot via
 `adapter.emit bot_connected`, `adapter.send` logging and returning a result +
-`adapter.emit log`, and `adapter.stop` emitting `bot_disconnected`. It does not
-spawn a real stdin reader thread: with `host_api_t.call_fn == 0` (no-cgo host)
-the plugin has no synchronous host entry to call from a background thread; see
-the comments in `adapter_stdin_c/adapter_stdin.c`.
+`adapter.emit log`, `adapter.stop` emitting `bot_disconnected`, and
+`adapter.poll` returning an empty queue (`{"host":[],"result":"ok"}`). It does
+not spawn a real stdin reader thread: with `host_api_t.call_fn == 0` (no-cgo
+host) the plugin has no synchronous host entry to call from a background
+thread; see the comments in `adapter_stdin_c/adapter_stdin.c`.
+
+## Asynchronous adapter events: `adapter.poll`
+
+A plugin may have background threads (network clients, stdin readers, login
+flows) that produce events when the host has `call_fn == 0` (for example
+Windows/Linux hosts built with `CGO_ENABLED=0`). The host polls the plugin
+periodically with `adapter.poll` so the plugin never needs a synchronous
+host-call entry point from those threads.
+
+Protocol:
+
+- Host -> plugin method: `adapter.poll`, payload is empty or `{}`.
+- Plugin -> host response: the same envelope used by every method, with a
+  `host` array of batched `RPCRequest`s. The host executes them through the
+  normal `adapter.emit` handler (register/disconnect bots, dispatch events,
+  log) and applies the handle's permission checks exactly like any other
+  `host` array.
+- Empty queue: return quickly with `{"host":[]}` or `{"host":[],"result":"ok"}`.
+  Do not block waiting for an event; the host sleeps between polls (default
+  50 ms, configurable with `poll_interval_ms` / `poll_interval` in the adapter
+  config, disabled with `poll: false`) and does not busy-spin.
+- Background threads enqueue `adapter.emit` payloads into their own
+  thread-safe queue; `adapter.poll` drains the queue atomically and returns the
+  entries. Multiple events may be returned per poll.
+- Legacy plugins without `adapter.poll`: return
+  `{"error":"unknown method"}` (or include `unsupported` / `not implemented`).
+  The host then stops polling and logs at debug level once. The host also
+  stops polling if `adapter.poll` exceeds its timeout (`poll_timeout_ms`,
+  default 2000 ms) or repeats errors, backing off instead of spamming logs.
+- On `Stop`, the host first stops and waits for the poll goroutine, then calls
+  `adapter.stop` (serving any `host` array in its response), so polling never
+  races with stop or an unloaded handle.
+
+Async event example (login completion and a group message):
+
+```json
+// adapter.poll response
+{
+  "result": "ok",
+  "host": [
+    {
+      "id": "evt-login",
+      "method": "adapter.emit",
+      "payload": {
+        "action": "bot_connected",
+        "bot_id": "12345",
+        "nickname": "DemoBot"
+      }
+    },
+    {
+      "id": "evt-msg",
+      "method": "adapter.emit",
+      "payload": {
+        "action": "event",
+        "event": {
+          "kind": "message",
+          "type": "message.group",
+          "bot_id": "12345",
+          "message_type": "group",
+          "sub_type": "normal",
+          "user_id": "2000",
+          "group_id": "999000",
+          "group_name": "Demo Group",
+          "message_id": "55",
+          "time": 1710000000,
+          "raw_message": "hi [@bot]",
+          "sender": {
+            "user_id": "2000",
+            "nickname": "nick",
+            "card": "card",
+            "role": "owner"
+          },
+          "message": [
+            {"type": "text", "data": {"text": "hi "}},
+            {"type": "at", "data": {"qq": "12345", "display": "@bot"}}
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Event field mapping notes (accepted by `dispatchEvent`):
+
+- `bot_id` (string or number) selects the registered bot; when omitted, the
+  event has no bot instead of arbitrarily using the first registered bot.
+- `sender.role` or top-level `role` carries the group role
+  (`owner` / `admin` / `member`, with common aliases normalized) and is copied
+  to `core.Event.Sender.Role` so plugins such as Human Agent `.group manage`
+  can verify group permissions. Other sender fields: `sender.user_id`,
+  `sender.card`, `sender.nickname` / `name`.
+- `group_id`, `group_name`, `message_type` (`group` / `private`), `sub_type`,
+  `user_id`, `message_id`, `raw_message` and `time` (Unix seconds; numeric or
+  string millisecond timestamps are normalized to seconds) are mapped.
+- `message` / `segments` accept a string, a segment array, or a `core.Message`
+  object (`{"segments":[{"type":"text","data":{"text":"..."}}, ...]}`). Text,
+  At (`qq`), reply (`id`) and image/file (`file`, `url`, `id`, `name`, `size`,
+  `attachment` metadata) segments are preserved. `at` and `mentioned`
+  (arrays, comma-separated strings, or `{"bot":true,...}` objects) also feed
+  `Event.At` and `Event.IsToMe`. Reply segments fill `Event.QuoteID`.
+- `action: "bot_disconnected"` removes the bot and triggers
+  `bot:disconnected`; `action: "log"` accepts `level` and `msg`.
 
 ## Plugin permissions
 

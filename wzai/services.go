@@ -344,6 +344,19 @@ func (r *Runtime) webuiBridge() *servicewebui.RuntimeBridge {
 		ReloadExternalPlugins: func() error {
 			return r.ReloadExternalPlugins()
 		},
+		CWD: func() string {
+			return r.cwd
+		},
+		ExternalDir: func() string {
+			dir := r.frameworkConfigSnapshot().ExternalDir
+			if dir == "" {
+				dir = "plugins_ext"
+			}
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(r.cwd, dir)
+			}
+			return dir
+		},
 	}
 }
 

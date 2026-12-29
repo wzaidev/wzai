@@ -45,6 +45,7 @@ const (
 	CodeNotFound     = 404
 	CodeConflict     = 409
 	CodeInternal     = 500
+	CodeBadGateway   = 502
 )
 
 func writeJSON(w http.ResponseWriter, data any) {
@@ -176,6 +177,10 @@ type RuntimeBridge struct {
 	RevokePluginPermissions func(name string, perms []string, actor string) error
 	// ReloadExternalPlugins rescans external plugins and loads newly-approved ones.
 	ReloadExternalPlugins func() error
+	// CWD returns the deployment root directory (for market state/files).
+	CWD func() string
+	// ExternalDir returns the absolute directory runtime scans for external plugins.
+	ExternalDir func() string
 }
 
 // ExternalPluginInfo is the webui view of one external plugin/adapter's
@@ -244,6 +249,17 @@ type Service struct {
 	// webBaseURL is the externally reachable WebUI base URL used to build
 	// one-time IM login/management links (defaults to http://127.0.0.1:8080).
 	webBaseURL string
+
+	// Plugin market runtime state. marketRoot overrides the deployment root in
+	// tests; cache is per-service and keyed by root + source URL.
+	marketRoot          string
+	marketHTTPClient    *http.Client
+	marketFetchTimeout  time.Duration
+	marketCacheTTL      time.Duration
+	marketMaxIndexBytes int64
+	marketMaxAssetBytes int64
+	marketCacheMu       sync.Mutex
+	marketCache         map[string]marketCacheEntry
 }
 
 // ConfigAPI is implemented by the config service; webui uses it to list and
@@ -750,6 +766,16 @@ func (s *Service) Routes() []Route {
 		{"POST /api/plugins/{name}/disable", PermPlugins, "卸载插件", s.apiDisablePlugin, false, false},
 		{"GET /api/plugins/{name}/config.md", PermPlugins, "读取插件 config.md 表单定义", s.apiPluginConfigMD, false, false},
 		{"GET /api/plugins/configs", PermPlugins, "列出所有插件的可编辑配置名", s.apiListPluginConfigs, false, false},
+
+		// ---- external plugin market ----
+		{"GET /api/plugins/market/sources", PermPlugins, "插件市场索引源列表", s.apiMarketSourcesList, false, false},
+		{"POST /api/plugins/market/sources", PermPlugins, "添加插件市场索引源（root/admin）", s.apiMarketSourcesAdd, false, false},
+		{"DELETE /api/plugins/market/sources/{id}", PermPlugins, "删除插件市场索引源（root/admin）", s.apiMarketSourcesDelete, false, false},
+		{"GET /api/plugins/market/catalog", PermPlugins, "合并的插件市场目录（?refresh=1 刷新缓存）", s.apiMarketCatalog, false, false},
+		{"GET /api/plugins/market/installed", PermPlugins, "市场安装的插件列表", s.apiMarketInstalledList, false, false},
+		{"POST /api/plugins/market/install", PermPlugins, "从市场安装/重装插件（root/admin）", s.apiMarketInstall, false, false},
+		{"POST /api/plugins/market/update", PermPlugins, "更新市场插件（root/admin）", s.apiMarketUpdate, false, false},
+		{"POST /api/plugins/market/uninstall", PermPlugins, "卸载市场安装的插件（root/admin）", s.apiMarketUninstall, false, false},
 
 		// ---- plugin config ----
 		{"GET /api/config/{plugin}/{name}", PermConfig, "读取插件配置", s.apiGetConfig, false, false},

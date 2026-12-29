@@ -840,3 +840,153 @@ export async function revokeExternalPluginPermissionsApi(
 export async function reloadExternalPluginsApi() {
   return requestClient.post<ExternalPluginInfo[]>('/plugins/external/reload');
 }
+
+// ---------------------------------------------------------------------------
+// external plugin market
+// ---------------------------------------------------------------------------
+
+export interface PluginMarketSource {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  default: boolean;
+  added_at: string;
+}
+
+export interface PluginMarketAsset {
+  url: string;
+  sha256: string;
+  size?: number;
+}
+
+export interface PluginMarketCatalogPlugin {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  kind: string;
+  license?: string;
+  permissions: string[];
+  tags: string[];
+  homepage?: string;
+  platforms: Record<string, PluginMarketAsset>;
+  source_id: string;
+  source_name: string;
+  installed: boolean;
+  installed_version: string;
+  update_available: boolean;
+  platform: string;
+  asset_available: boolean;
+  asset?: PluginMarketAsset;
+}
+
+export interface PluginMarketSourceError {
+  source_id: string;
+  source_name: string;
+  url: string;
+  error: string;
+}
+
+export interface PluginMarketCatalog {
+  plugins: PluginMarketCatalogPlugin[];
+  source_errors: PluginMarketSourceError[];
+  platform: string;
+}
+
+export interface PluginMarketInstalled {
+  id: string;
+  name?: string;
+  kind?: string;
+  version: string;
+  source_id: string;
+  asset: string;
+  sha256: string;
+  installed_at: string;
+  path: string;
+  enabled: boolean;
+  file_exists: boolean;
+  permission_status?: string;
+  requested_permissions: string[];
+  granted_permissions: string[];
+  missing_permissions: string[];
+  loaded: boolean;
+  permission_pending: boolean;
+  reload_required?: boolean;
+  error?: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface PluginMarketInstallResult {
+  installed: PluginMarketInstalled;
+  reloaded: boolean;
+  reload_required: boolean;
+  permission_pending: boolean;
+  missing_permissions: string[];
+  message: string;
+}
+
+export interface PluginMarketUninstallResult {
+  ok: boolean;
+  id: string;
+  reloaded: boolean;
+  reload_required: boolean;
+  message: string;
+}
+
+export async function getPluginMarketSourcesApi() {
+  return requestClient.get<PluginMarketSource[]>('/plugins/market/sources');
+}
+
+export async function addPluginMarketSourceApi(data: {
+  name?: string;
+  url: string;
+}) {
+  return requestClient.post<PluginMarketSource>('/plugins/market/sources', data);
+}
+
+export async function deletePluginMarketSourceApi(id: string) {
+  return requestClient.delete<{ id: string; ok: boolean }>(
+    `/plugins/market/sources/${encodeURIComponent(id)}`,
+  );
+}
+
+export async function getPluginMarketCatalogApi(refresh = false) {
+  return requestClient.get<PluginMarketCatalog>('/plugins/market/catalog', {
+    params: refresh ? { refresh: '1' } : {},
+  });
+}
+
+export async function getPluginMarketInstalledApi() {
+  return requestClient.get<PluginMarketInstalled[]>(
+    '/plugins/market/installed',
+  );
+}
+
+export async function installPluginMarketPluginApi(data: {
+  id: string;
+  source_id?: string;
+}) {
+  return requestClient.post<PluginMarketInstallResult>(
+    '/plugins/market/install',
+    data,
+  );
+}
+
+export async function updatePluginMarketPluginApi(data: {
+  id: string;
+  source_id?: string;
+}) {
+  return requestClient.post<PluginMarketInstallResult>(
+    '/plugins/market/update',
+    data,
+  );
+}
+
+export async function uninstallPluginMarketPluginApi(id: string) {
+  return requestClient.post<PluginMarketUninstallResult>(
+    '/plugins/market/uninstall',
+    { id },
+  );
+}

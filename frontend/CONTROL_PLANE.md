@@ -20,6 +20,7 @@
 | `/control/agents/:id` | `src/views/control/agents/detail.vue` | Agent 成员（Viewer 只读；Admin 可管理；Owner 可转移/删除） |
 | `/control/audit` | `src/views/control/audit/index.vue` | root 或拥有 Owner/Admin Agent 的用户（后端按权限过滤数据） |
 | `/control/users` | `src/views/control/users/index.vue` | root 或具备 `admin` 权限码的用户 |
+| `/control/market` | `src/views/control/market/index.vue` | root 或具备 `plugins`/`admin` 权限码的用户（索引源、目录、安装/更新/卸载；写操作需 root/admin） |
 | `/control/registration` | `src/views/control/registration/index.vue` | 仅 root（注册策略 + 邀请码管理） |
 | `/control/policies` | `src/views/control/policies/index.vue` | 仅 root（`quotas` / `sandbox_policy`） |
 

@@ -2,7 +2,7 @@
 
 **wzai** 是一个集成了 **wzai Bot** 与 **wzai Agent** 的统一运行时：单个二进制 `bin/wzai`，一套部署目录，开箱即用。
 
-- **wzai Bot**（`wzai/`）：基于 Go 的聊天机器人框架，提供插件系统、命令/权限、账号体系、内置 WebUI、OneBot v11 / gooq（内置 QQ PC 协议）/ stdin 适配器。
+- **wzai Bot**（`wzai/`）：基于 Go 的聊天机器人框架，提供插件系统、命令/权限、账号体系、内置 WebUI、内置 OneBot v11 / stdin 适配器，以及可选的外置适配器插件（18 个 AstrBot 协议适配器移植 + gooq QQ PC 协议，由 wzaidev/wzai-official-extras 发布，可在 WebUI 插件市场一键安装；核心仓库只保留插件/适配器抽象层与 ABI）。
 - **Human Agent 插件**：把 Agent 内核以插件形式接入 wzai Bot，让聊天会话拥有记忆、笔记、技能、工具调用、子代理等能力。
 - **内嵌 Agent 核心**：同一二进制内置 Agent 核心，支持模型调度、上下文压缩、工具沙盒、MCP、ACP 外接 Agent、实验性外接 Planner。
 - **WebUI 前端**（`frontend/`）：Vben Admin 5 界面，已内嵌进 wzai 二进制。

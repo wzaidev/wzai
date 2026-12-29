@@ -132,9 +132,27 @@ adapters:
 
 反向 WS 时把 `protocol` 改为 `ws-reverse`，并配置 `path: "/onebot"`；然后在 OneBot 实现中填写对应的反向 WS 地址与 token。
 
-### 接入 gooq（内置 QQ PC 协议适配器）
+### 接入 gooq（可选外置 QQ PC 协议插件）
 
-`gooq` 适配器基于纯 Go 协议库 [`github.com/wzaidev/gooq`](https://github.com/wzaidev/gooq)，在 wzai 进程内直接登录 QQ PC 协议，不依赖 QQ 客户端进程或 cgo。它需要外部 **gooq signer 签名服务**；签名是 fail-closed 的，未配置 `sign_url` 或缺少 token 时启动/登录会直接失败，不会回退到无签名请求。
+`gooq` 适配器**不再内置**在主模块中，而是 [wzai-official-extras](https://github.com/wzaidev/wzai-official-extras) 仓库 `adapters/gooq/` 下的**可选外置插件**：它是独立 Go module（`github.com/wzaidev/wzai-gooq-adapter`），依赖 [`github.com/wzaidev/gooq`](https://github.com/wzaidev/gooq) 并采用独立的 **AGPL-3.0-only** 许可（见该目录 `LICENSE`/`README.md`），不进入 wzai 主模块的构建与发布包依赖。主模块默认只内置 `stdin` 与 `onebot11` 适配器。
+
+推荐直接在 WebUI `/control/market`（插件市场）从官方源 `https://raw.githubusercontent.com/wzaidev/wzai-official-extras/main/index.json` 一键安装（自动选择平台、校验 SHA-256 并写入 `plugins_ext/`）。
+
+构建与放置（需要 Go 1.26+ 与 C 编译器、`CGO_ENABLED=1`，使用 Go `-buildmode=c-shared`）：
+
+```bash
+git clone https://github.com/wzaidev/wzai-official-extras
+cd wzai-official-extras/adapters/gooq
+go mod tidy && go test ./...
+# 在 extras 仓库根目录用脚本构建到 dist/（Windows 需 MinGW gcc，Linux gcc，macOS clang）
+python scripts/build-adapters.py --platform windows-amd64 --only gooq --out-dir dist
+```
+
+也可手动在 `adapters/gooq` 目录执行 `go build -buildmode=c-shared -o gooq.dll .`（Linux `.so` / macOS `.dylib`），再把产物放入部署目录 `plugins_ext/`。
+
+把生成的 `gooq.dll` / `gooq.so` / `gooq.dylib` 放入部署目录的 `plugins_ext/`（或 `wzai.yaml` 中 `external_dir` 指定的目录），启动时宿主自动加载该外置适配器；无需重新编译 wzai 主程序。删除该动态库或在插件市场卸载即可移除适配器。
+
+插件在 wzai 进程内直接登录 QQ PC 协议，不依赖 QQ 客户端进程；仍需外部 **gooq signer 签名服务**，签名是 fail-closed 的，未配置 `sign_url` 或缺少 token 时启动/登录会直接失败，不会回退到无签名请求。插件只声明 `adapter` / `log` / `events` 基础权限，不需要敏感权限。
 
 ```yaml
 adapters:
@@ -174,13 +192,13 @@ adapters:
 
 多个实例可为不同 QQ 号并行运行，各自使用独立的 session 文件（同时保存 `<session>.appinfo.json` sidecar 记录协议身份）和锁。首次登录没有有效 session 时，gooq 会输出二维码 URL：日志会打印该 URL，WebUI 适配器实例信息 / `bot.status` 的 `qr_url` / `LastQRCode` 也可查询，用手机 QQ 扫码确认后 session 才会落盘。
 
-**WebUI 配置方式**：在 wzai WebUI 的适配器页面选择/添加 `gooq`，在 `instances` 表单中添加上表字段（`sign_token` 为密文字段，`app` / `sign_format` 为下拉选项），保存后运行时会校验配置并热重启该适配器；也可直接编辑 `wzai.yaml` 后由配置监听热重载。默认构建已内置 `gooq` 适配器（`cmd/wzai` 中 blank import 注册），无需额外编译 tag。
+**后台/WebUI 配置方式**：在 wzai WebUI 的适配器页面选择/添加 `gooq`（schema 由外置插件通过 `plugin.register` 提供），在 `instances` 表单中添加上表字段（`sign_token` 为密文字段，`app` / `sign_format` 为下拉选项），保存后运行时会校验配置并热重启该适配器；也可直接编辑 `wzai.yaml` 后由配置监听热重载。注意主模块（`cmd/wzai`）不再导入或内置 gooq，后台配置仅在已放置 `plugins_ext/gooq.*` 时生效。
 
-能力与限制：
+能力与限制（外置适配器协议）：
 
-- 事件：群聊/私聊消息（文本、@、图片、回复、表情、语音/视频/文件/转发/卡片等元数据），并正确上报群成员角色 `owner` / `admin` / `member`；撤回、戳一戳、群成员增减、管理员变更、群解散/改名、表情回应、好友/入群请求会转换为 `notice.*` / `request.*` 事件。最终事件时间为秒级 Unix。
-- 发送：支持文本、@（含 @全体）、图片（`Attachment.Data`、本地文件或 http(s) URL，格式 png/jpeg/gif/bmp/webp/tiff）、回复、表情；语音/视频/转发等未实现的段会返回明确的 `not supported` 错误。回复按 gooq 消息 `Sequence` 映射。
-- 能力：`message.send`、`message.recall`（需 `group_id` 或 `user_id`，或对最近收发过的消息 ID 自动查目标）、`bot.status` 已实现；其余标准能力名会返回明确的 not supported 错误。原始 API 支持 `delete_msg`、`get_login_info`、`get_status`。
+- 事件：群聊/私聊消息（文本、@、图片、回复、表情、语音/视频/文件/转发/卡片等元数据），并正确上报群成员角色 `owner` / `admin` / `member`；撤回、戳一戳、群成员增减、管理员变更、群解散/改名、表情回应、好友/入群请求会转换为 `notice.*` / `request.*` 事件。最终事件时间为秒级 Unix。后台 goroutine 通过有界线程安全队列与 `adapter.poll` 向宿主上报 `adapter.emit`（`bot_connected` / `bot_disconnected` / `event` / `log`），不依赖宿主同步回调。
+- 发送：`adapter.send` 支持文本、@（含 @全体）、图片（`Attachment.Data`、本地文件或 http(s) URL，格式 png/jpeg/gif/bmp/webp/tiff）、回复、表情；语音/视频/转发等未实现的段会返回明确的 `not supported` 错误。回复按 gooq 消息 `Sequence` 映射。
+- API：`adapter.api` 支持 `delete_msg`（撤回，需 `group_id` 或 `user_id`，或对最近收发过的消息 ID 自动查目标）、`get_login_info`、`get_status`；未知 action 返回 `not supported`。`adapter.instances` 返回实例状态（含等待扫码时的二维码 URL）。
 - 入站图片目前只上报 gooq 的 `FileID` 元数据，不直接提供下载 URL；出站图片才支持从字节/文件/URL 上传。
 - 未在真实 QQ 账号与真实签名服务上验证登录、收发消息，请先按 gooq 文档部署 signer 并用测试账号验证。
 

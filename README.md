@@ -78,7 +78,8 @@ wzai 只有一个运行时二进制 `bin/wzai`，没有独立的 bot / core 部�
 - **`wzai start` / 直接运行 `bin/wzai`**：默认启动 wzai Bot + Human Agent（Agent 核心已内嵌），提供 wzai WebUI（默认 `127.0.0.1:8080`）与 Human Agent WebUI（默认 `127.0.0.1:8010`）。
 - **`human` 是原生常驻核心插件**：与宿主共享部署目录、配置与生命周期，不可禁用/热卸载/热重载；`/api/health` 聚合 human、adapters、WebUI 状态。
 - **`bin/wzai core run`**：高级用法，直接运行原 Agent 核心（适合只需要核心的场景）；这不是另一套部署模式，统一部署目录同样可用。
-- 支持的消息接入方式：`stdin`（本地控制台）、`onebot11-ws`（正向 WS）、`onebot11-reverse`（反向 WS）、`gooq`（内置 QQ PC 协议适配器，需外部 gooq signer 签名服务），默认在后台配置；也可用 `--adapter` 显式预置。`gooq` 配置详见[配置指南](docs/guide/configuration.md)。
+- 支持的消息接入方式：核心只内置 `stdin`（本地控制台）与 `onebot11`（正向 / 反向 WS）作为抽象层基础适配器；Telegram、Discord、Slack、Mattermost、Misskey、KOOK、Satori、LINE、WebChat、OneBot(AstrBot)、QQ 官方（WS/Webhook）、钉钉、飞书、企业微信、企业微信智能机器人、个人微信、微信公众号以及 `gooq`（QQ PC 协议，独立 AGPL-3.0-only）等 **19 个官方外置适配器**由 [wzai-official-extras](https://github.com/wzaidev/wzai-official-extras) 以独立动态库发布，不进入核心仓库源码/依赖/许可。
+- **插件市场**：WebUI `/control/market` 支持添加/删除索引源（默认官方源指向 `wzai-official-extras` 的 `index.json`）、浏览目录、校验 SHA-256 一键安装/更新/卸载外置适配器到 `plugins_ext/`；声明敏感权限（`network`/`terminal`/`filesystem`）的插件需在 `/control/plugins` 由 root/admin 批准。
 - 数据库支持 SQLite（默认，`data/wzai.db`）与 PostgreSQL（`[database] type = "postgres"` + `dsn`）。
 - 支持的模型服务商：DeepSeek、OpenAI、OpenRouter、SiliconFlow、Ollama 或自定义 OpenAI 兼容接口。
 
@@ -175,4 +176,4 @@ git push origin v1.0.0
 
 欢迎提交 Issue 和 PR。提交信息请使用 gitmoji 风格，例如 `✨ feat(cli): add setup wizard`；详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-本项目采用 [GNU AGPL v3.0 or later with Additional Terms](LICENSE)：`SPDX-License-Identifier: AGPL-3.0-or-later`，Copyright © 2026 wzaidev。附加条款（Exhibit A）包含 Claude-GPL Condition 与 No Capture Restrictions；若附加条款被认定不可执行，以 AGPL 基础许可为准。第三方组件保留其原始许可（如 `frontend/` 下的 Vben Admin；内置 `gooq` 适配器依赖 `github.com/wzaidev/gooq`，该依赖为 AGPL-3.0-only）。
+本项目采用 [GNU AGPL v3.0 or later with Additional Terms](LICENSE)：`SPDX-License-Identifier: AGPL-3.0-or-later`，Copyright © 2026 wzaidev。附加条款（Exhibit A）包含 Claude-GPL Condition 与 No Capture Restrictions；若附加条款被认定不可执行，以 AGPL 基础许可为准。第三方组件保留其原始许可（如 `frontend/` 下的 Vben Admin）。`gooq` QQ 适配器作为可选外置插件独立发布在 [wzaidev/wzai-official-extras](https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/gooq)，不进入主模块构建或依赖；该插件依赖 `github.com/wzaidev/gooq`，采用独立的 AGPL-3.0-only 许可，不改变主项目许可。
