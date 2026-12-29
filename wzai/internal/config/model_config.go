@@ -45,9 +45,13 @@ const (
 
 // APIProvider 描述一个 API 提供方。
 type APIProvider struct {
-	Name                  string                `toml:"name" json:"name"`
-	BaseURL               string                `toml:"base_url" json:"base_url"`
-	APIKey                string                `toml:"api_key" json:"-"`
+	Name    string `toml:"name" json:"name"`
+	BaseURL string `toml:"base_url" json:"base_url"`
+	APIKey  string `toml:"api_key" json:"-"`
+	// APIKeys 是同一提供方的多密钥池；与 APIKey 合并去重，空值忽略。
+	APIKeys []string `toml:"api_keys" json:"-"`
+	// KeyCooldown 是密钥遇到鉴权/限流错误后的默认冷却秒数。
+	KeyCooldown           int                   `toml:"key_cooldown" json:"key_cooldown"`
 	ClientType            string                `toml:"client_type" json:"client_type"`
 	AuthType              AuthType              `toml:"auth_type" json:"auth_type"`
 	AuthHeaderName        string                `toml:"auth_header_name" json:"auth_header_name"`
@@ -63,6 +67,38 @@ type APIProvider struct {
 	MaxRetry              int                   `toml:"max_retry" json:"max_retry"`
 	Timeout               int                   `toml:"timeout" json:"timeout"`
 	RetryInterval         int                   `toml:"retry_interval" json:"retry_interval"`
+	// RetryMaxInterval 是指数退避/Retry-After 等待的上限秒数。
+	RetryMaxInterval int `toml:"retry_max_interval" json:"retry_max_interval"`
+	// StreamIdleTimeout 是流式响应无新字节的空闲超时秒数。
+	StreamIdleTimeout int `toml:"stream_idle_timeout" json:"stream_idle_timeout"`
+	// ForceStreamMode 为 true 时该提供方下的模型默认走流式聚合。
+	ForceStreamMode bool `toml:"force_stream_mode" json:"force_stream_mode"`
+	// PromptCaching / AnthropicCache 控制 Anthropic Messages 的 prompt caching。
+	PromptCaching  bool `toml:"prompt_caching" json:"prompt_caching"`
+	AnthropicCache bool `toml:"anthropic_cache" json:"anthropic_cache"`
+}
+
+// MergedAPIKeys 返回 APIKey 与 APIKeys 合并去重后的密钥列表（保持顺序，忽略空值）。
+// 注意：返回值包含密钥明文，仅用于内部注入客户端，禁止写入日志/响应。
+func (p *APIProvider) MergedAPIKeys() []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 1+len(p.APIKeys))
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	add(p.APIKey)
+	for _, k := range p.APIKeys {
+		add(k)
+	}
+	return out
 }
 
 // Validate 检查提供方配置的完整性。
@@ -70,13 +106,13 @@ func (p *APIProvider) Validate() error {
 	if p.Name == "" {
 		return errors.New("配置校验失败: api_providers.name 不能为空")
 	}
-	if p.AuthType != AuthNone && p.APIKey == "" {
-		return fmt.Errorf("配置校验失败: 提供方 %s 的 api_key 为空", p.Name)
+	if p.AuthType != AuthNone && len(p.MergedAPIKeys()) == 0 {
+		return fmt.Errorf("配置校验失败: 提供方 %s 的 api_key/api_keys 为空", p.Name)
 	}
-	if p.BaseURL == "" && p.ClientType != "gemini" {
+	if p.BaseURL == "" && p.ClientType != "gemini" && p.ClientType != "anthropic" {
 		return fmt.Errorf("配置校验失败: 提供方 %s 的 base_url 为空", p.Name)
 	}
-	if p.AuthType == AuthHeader && strings.TrimSpace(p.AuthHeaderName) == "" {
+	if p.AuthType == AuthHeader && strings.TrimSpace(p.AuthHeaderName) == "" && p.ClientType != "anthropic" {
 		return fmt.Errorf("配置校验失败: 提供方 %s 在 auth_type=header 时 auth_header_name 不能为空", p.Name)
 	}
 	if p.AuthType == AuthQuery && strings.TrimSpace(p.AuthQueryName) == "" {
@@ -144,6 +180,8 @@ type TaskConfig struct {
 	Temperature       float64  `toml:"temperature" json:"temperature"`
 	SelectionStrategy string   `toml:"selection_strategy" json:"selection_strategy"`
 	HardTimeout       float64  `toml:"hard_timeout" json:"hard_timeout"`
+	// FirstTokenTimeout 是流式调用的首 token 超时秒数；0 表示关闭。
+	FirstTokenTimeout float64 `toml:"first_token_timeout" json:"first_token_timeout"`
 }
 
 // ModelTaskConfig 汇总全部任务配置。
@@ -358,14 +396,35 @@ func applyModelDefaults(cfg *ModelConfig) {
 		if p.ClientType == "" {
 			p.ClientType = "openai"
 		}
-		if p.AuthType == "" {
-			p.AuthType = AuthBearer
-		}
-		if p.AuthHeaderName == "" {
-			p.AuthHeaderName = "Authorization"
-		}
-		if p.AuthHeaderPrefix == "" {
-			p.AuthHeaderPrefix = "Bearer"
+		if p.ClientType == "anthropic" {
+			if strings.TrimSpace(p.BaseURL) == "" {
+				p.BaseURL = "https://api.anthropic.com"
+			}
+			if p.AuthType == "" {
+				p.AuthType = AuthHeader
+			}
+			if p.AuthType == AuthHeader && strings.TrimSpace(p.AuthHeaderName) == "" {
+				p.AuthHeaderName = "x-api-key"
+			}
+			// Anthropic 默认无前缀；仅当调用方显式设置 auth_header_prefix 时保留。
+			if p.AuthType != AuthHeader {
+				if p.AuthHeaderName == "" {
+					p.AuthHeaderName = "Authorization"
+				}
+				if p.AuthHeaderPrefix == "" {
+					p.AuthHeaderPrefix = "Bearer"
+				}
+			}
+		} else {
+			if p.AuthType == "" {
+				p.AuthType = AuthBearer
+			}
+			if p.AuthHeaderName == "" {
+				p.AuthHeaderName = "Authorization"
+			}
+			if p.AuthHeaderPrefix == "" {
+				p.AuthHeaderPrefix = "Bearer"
+			}
 		}
 		if p.AuthQueryName == "" {
 			p.AuthQueryName = "api_key"
@@ -384,6 +443,15 @@ func applyModelDefaults(cfg *ModelConfig) {
 		}
 		if p.RetryInterval <= 0 {
 			p.RetryInterval = 4
+		}
+		if p.KeyCooldown <= 0 {
+			p.KeyCooldown = 60
+		}
+		if p.RetryMaxInterval <= 0 {
+			p.RetryMaxInterval = 60
+		}
+		if p.StreamIdleTimeout <= 0 {
+			p.StreamIdleTimeout = 60
 		}
 		if p.DefaultHeaders == nil {
 			p.DefaultHeaders = map[string]string{}
@@ -416,6 +484,9 @@ func applyModelDefaults(cfg *ModelConfig) {
 		}
 		if t.HardTimeout <= 0 {
 			t.HardTimeout = 240
+		}
+		if t.FirstTokenTimeout < 0 {
+			t.FirstTokenTimeout = 0
 		}
 	}
 }

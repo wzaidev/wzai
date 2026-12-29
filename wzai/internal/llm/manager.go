@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -18,6 +19,7 @@ type Manager struct {
 	mu        sync.RWMutex
 	cfg       *config.ModelConfig
 	clients   map[string]Client
+	pools     map[string]*KeyPool
 	rr        map[string]*uint64
 	log       *logger.Logger
 	listeners []func(*config.ModelConfig)
@@ -25,6 +27,8 @@ type Manager struct {
 	auxSlots map[config.AuxiliaryTask]string
 	// costGuard 是成本守卫（单次成本上限 + 周期预算 + 熔断）。
 	costGuard *CostGuard
+	// sleepFn 可注入重试等待函数（测试用）；默认是 ctx 可取消的定时等待。
+	sleepFn func(context.Context, time.Duration) error
 }
 
 // NewManager 创建模型管理器。
@@ -32,8 +36,10 @@ func NewManager(cfg *config.ModelConfig) *Manager {
 	m := &Manager{
 		cfg:     cfg,
 		clients: make(map[string]Client),
+		pools:   make(map[string]*KeyPool),
 		rr:      make(map[string]*uint64),
 		log:     logger.Get("llm"),
+		sleepFn: sleepWithContext,
 	}
 	m.rebuildClients()
 	return m
@@ -47,6 +53,7 @@ func (m *Manager) Reload(cfg *config.ModelConfig) {
 	m.mu.Lock()
 	m.cfg = cfg
 	m.clients = make(map[string]Client)
+	m.pools = make(map[string]*KeyPool)
 	m.mu.Unlock()
 	m.rebuildClients()
 	for _, fn := range m.listeners {
@@ -60,20 +67,62 @@ func (m *Manager) rebuildClients() {
 	if m.cfg == nil {
 		return
 	}
+	clients := make(map[string]Client, len(m.cfg.APIProviders))
+	pools := make(map[string]*KeyPool, len(m.cfg.APIProviders))
 	for _, p := range m.cfg.APIProviders {
-		m.clients[p.Name] = newClient(p)
+		pool := newProviderKeyPool(p)
+		pools[p.Name] = pool
+		clients[p.Name] = newClientWithPool(p, pool)
 	}
+	m.clients = clients
+	m.pools = pools
 }
 
 // newClient 按 client_type 选择实现。
 func newClient(p config.APIProvider) Client {
+	return newClientWithPool(p, newProviderKeyPool(p))
+}
+
+func newClientWithPool(p config.APIProvider, pool *KeyPool) Client {
 	switch p.ClientType {
 	case "gemini":
-		return NewGeminiClient(p)
+		return newGeminiClientWithPool(p, pool)
 	case "openai_responses":
-		return NewResponsesClient(p)
+		return newResponsesClientWithPool(p, pool)
+	case "anthropic":
+		return newAnthropicClientWithPool(p, pool)
 	default:
-		return NewOpenAIClient(p)
+		return newOpenAIClientWithPool(p, pool)
+	}
+}
+
+// KeyPoolSnapshots 返回各提供方密钥池状态快照（不含密钥明文）。
+func (m *Manager) KeyPoolSnapshots() map[string]map[string]any {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]map[string]any, len(m.pools))
+	for name, pool := range m.pools {
+		out[name] = pool.Snapshot()
+	}
+	return out
+}
+
+// KeyPoolSnapshot 返回指定提供方的密钥池状态快照。
+func (m *Manager) KeyPoolSnapshot(provider string) (map[string]any, bool) {
+	m.mu.RLock()
+	pool := m.pools[provider]
+	m.mu.RUnlock()
+	if pool == nil {
+		return nil, false
+	}
+	return pool.Snapshot(), true
+}
+
+// Stats 返回 LLM 层可观测统计（模型健康 + 密钥池状态，均不含密钥明文）。
+func (m *Manager) Stats() map[string]any {
+	return map[string]any{
+		"models":    DefaultTracker.Snapshot(),
+		"key_pools": m.KeyPoolSnapshots(),
 	}
 }
 
@@ -253,6 +302,9 @@ func (m *Manager) Orders(taskName string) []config.ModelInfo {
 
 // Complete 使用指定任务模型完成一次调用，自动重试与模型切换。
 func (m *Manager) Complete(taskName string, req *ChatRequest) (*ChatResponse, config.ModelInfo, error) {
+	if req == nil {
+		req = &ChatRequest{}
+	}
 	if ov, ok := ModelOverrideFrom(req.ReqCtx); ok {
 		return m.completeOverride(req.ReqCtx, taskName, ov, req)
 	}
@@ -262,31 +314,133 @@ func (m *Manager) Complete(taskName string, req *ChatRequest) (*ChatResponse, co
 	}
 	var lastErr error
 	for _, model := range candidates {
+		if ctxErr := reqContext(req).Err(); ctxErr != nil {
+			return nil, config.ModelInfo{}, ctxErr
+		}
 		resp, err := m.callModel(model, req, taskName)
 		if err == nil {
 			return resp, model, nil
 		}
 		lastErr = err
-		var llmErr *Error
-		if errors.As(err, &llmErr) && !llmErr.Retryable() {
-			// 参数/鉴权类错误换模型也无意义，但不同提供方可能配置不同，继续尝试。
-			continue
+		if ctxErr := reqContext(req).Err(); ctxErr != nil {
+			return nil, config.ModelInfo{}, ctxErr
 		}
+		// 保留最后一次错误；非重试类错误（参数/鉴权/上下文长度）不再对同一模型重试，
+		// 但仍继续尝试下一个候选（不同提供方可能配置不同模型/协议）。
+	}
+	if lastErr == nil {
+		lastErr = errNoModels
 	}
 	return nil, config.ModelInfo{}, lastErr
+}
+
+func isRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var llmErr *Error
+	if errors.As(err, &llmErr) {
+		return llmErr.Retryable()
+	}
+	return false
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (m *Manager) waitRetry(ctx context.Context, d time.Duration) error {
+	if m.sleepFn != nil {
+		return m.sleepFn(ctx, d)
+	}
+	return sleepWithContext(ctx, d)
+}
+
+// retryDelay 计算指数退避 + 抖动后的等待时间；有 RetryAfter 时优先使用并封顶。
+func retryDelay(attempt int, provider config.APIProvider, err error) time.Duration {
+	base := time.Duration(provider.RetryInterval) * time.Second
+	if base <= 0 {
+		base = 4 * time.Second
+	}
+	maxInterval := time.Duration(provider.RetryMaxInterval) * time.Second
+	if maxInterval <= 0 {
+		maxInterval = 60 * time.Second
+	}
+	if maxInterval < time.Second {
+		maxInterval = time.Second
+	}
+	var llmErr *Error
+	if errors.As(err, &llmErr) && llmErr.RetryAfter > 0 {
+		delay := llmErr.RetryAfter
+		if delay > maxInterval {
+			delay = maxInterval
+		}
+		return delay
+	}
+	delay := base
+	for i := 0; i < attempt; i++ {
+		if delay >= maxInterval/2 {
+			delay = maxInterval
+			break
+		}
+		delay *= 2
+	}
+	if delay > maxInterval {
+		delay = maxInterval
+	}
+	// ±20% 抖动，避免多副本同时重试；结果仍受 maxInterval 上限约束。
+	jitter := 0.8 + rand.Float64()*0.4
+	delay = time.Duration(float64(delay) * jitter)
+	if delay > maxInterval {
+		delay = maxInterval
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	return delay
 }
 
 func (m *Manager) callModel(model config.ModelInfo, req *ChatRequest, taskName string) (*ChatResponse, error) {
 	m.mu.RLock()
 	cfg := m.cfg
 	client := m.clients[model.APIProvider]
-	provider, ok := cfg.Provider(model.APIProvider)
+	pool := m.pools[model.APIProvider]
+	var provider config.APIProvider
+	ok := false
+	if cfg != nil {
+		if p, found := cfg.Provider(model.APIProvider); found {
+			provider = *p
+			ok = true
+		}
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("模型 %s 引用的提供方 %s 不存在", model.Name, model.APIProvider)
 	}
 	if client == nil {
-		client = newClient(*provider)
+		if pool == nil {
+			pool = newProviderKeyPool(provider)
+		}
+		client = newClientWithPool(provider, pool)
 	}
 
 	task, _ := cfg.Task(taskName)
@@ -316,10 +470,16 @@ func (m *Manager) callModel(model config.ModelInfo, req *ChatRequest, taskName s
 			prepared.Temperature = &v
 		}
 	}
+	if model.ForceStreamMode || provider.ForceStreamMode {
+		prepared.ForceStream = true
+	}
 
-	// 用真实模型标识替换占位模型名。
+	ctx := reqContext(req)
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		start := time.Now()
 		resp, err := client.Chat(&prepared)
 		if err == nil {
@@ -331,20 +491,37 @@ func (m *Manager) callModel(model config.ModelInfo, req *ChatRequest, taskName s
 			return resp, nil
 		}
 		lastErr = err
-		var llmErr *Error
-		if errors.As(err, &llmErr) && !llmErr.Retryable() {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if !isRetryableError(err) {
 			return nil, err
 		}
 		if attempt < attempts-1 {
-			interval := time.Duration(provider.RetryInterval) * time.Second
-			if interval <= 0 {
-				interval = time.Second
+			delay := retryDelay(attempt, provider, err)
+			m.log.Warnf("模型调用失败，%s 后重试 (%d/%d): %v", delay, attempt+1, attempts, err)
+			if werr := m.waitRetry(ctx, delay); werr != nil {
+				return nil, werr
 			}
-			m.log.Warnf("模型调用失败，%s 后重试 (%d/%d): %v", interval, attempt+1, attempts, err)
-			time.Sleep(interval)
 		}
 	}
 	return nil, lastErr
+}
+
+// willUseOpenAIStream 判断某模型请求是否真正会走 OpenAI SSE 流式路径
+// （Anthropic 降级非流式，Gemini/Responses 当前非流式）。
+func (m *Manager) willUseOpenAIStream(model config.ModelInfo, req *ChatRequest) bool {
+	provider, ok := m.Provider(model.APIProvider)
+	if !ok || provider == nil {
+		return false
+	}
+	if provider.ClientType != "" && provider.ClientType != "openai" {
+		return false
+	}
+	if req != nil && req.ForceStream {
+		return true
+	}
+	return model.ForceStreamMode || provider.ForceStreamMode
 }
 
 // Embed 使用 embedding 任务模型生成嵌入。

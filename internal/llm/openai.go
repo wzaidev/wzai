@@ -19,15 +19,23 @@ import (
 type OpenAIClient struct {
 	provider config.APIProvider
 	http     *http.Client
+	pool     *KeyPool
 }
 
 // NewOpenAIClient 依据提供方配置创建客户端。
 func NewOpenAIClient(provider config.APIProvider) *OpenAIClient {
+	return newOpenAIClientWithPool(provider, newProviderKeyPool(provider))
+}
+
+func newOpenAIClientWithPool(provider config.APIProvider, pool *KeyPool) *OpenAIClient {
 	timeout := time.Duration(provider.Timeout) * time.Second
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	return &OpenAIClient{provider: provider, http: &http.Client{Timeout: timeout}}
+	if pool == nil {
+		pool = newProviderKeyPool(provider)
+	}
+	return &OpenAIClient{provider: provider, http: &http.Client{Timeout: timeout}, pool: pool}
 }
 
 // Name 返回客户端类型。
@@ -48,22 +56,21 @@ func (c *OpenAIClient) endpoint(path string) string {
 	return base + path
 }
 
-// applyAuth 按鉴权方式写入请求。
-func (c *OpenAIClient) applyAuth(req *http.Request, query url.Values) {
+// applyAuth 按鉴权方式写入请求（使用密钥池提供的单个 key）。
+func (c *OpenAIClient) applyAuth(req *http.Request, query url.Values, key string) {
 	switch c.provider.AuthType {
 	case config.AuthNone:
-		return
 	case config.AuthHeader:
 		prefix := c.provider.AuthHeaderPrefix
-		value := c.provider.APIKey
+		value := key
 		if prefix != "" {
-			value = prefix + " " + c.provider.APIKey
+			value = prefix + " " + key
 		}
 		req.Header.Set(c.provider.AuthHeaderName, value)
 	case config.AuthQuery:
-		query.Set(c.provider.AuthQueryName, c.provider.APIKey)
+		query.Set(c.provider.AuthQueryName, key)
 	default:
-		req.Header.Set("Authorization", "Bearer "+c.provider.APIKey)
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	for k, v := range c.provider.DefaultHeaders {
 		req.Header.Set(k, v)
@@ -103,15 +110,20 @@ type openAITool struct {
 	} `json:"function"`
 }
 
+type openAIStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type openAIRequest struct {
-	Model          string          `json:"model"`
-	Messages       []openAIMessage `json:"messages"`
-	Tools          []openAITool    `json:"tools,omitempty"`
-	ToolChoice     any             `json:"tool_choice,omitempty"`
-	Temperature    *float64        `json:"temperature,omitempty"`
-	MaxTokens      *int            `json:"max_tokens,omitempty"`
-	ResponseFormat any             `json:"response_format,omitempty"`
-	Stream         bool            `json:"stream,omitempty"`
+	Model          string               `json:"model"`
+	Messages       []openAIMessage      `json:"messages"`
+	Tools          []openAITool         `json:"tools,omitempty"`
+	ToolChoice     any                  `json:"tool_choice,omitempty"`
+	Temperature    *float64             `json:"temperature,omitempty"`
+	MaxTokens      *int                 `json:"max_tokens,omitempty"`
+	ResponseFormat any                  `json:"response_format,omitempty"`
+	Stream         bool                 `json:"stream,omitempty"`
+	StreamOptions  *openAIStreamOptions `json:"stream_options,omitempty"`
 }
 
 type openAIResponse struct {
@@ -177,7 +189,14 @@ func (c *OpenAIClient) Chat(req *ChatRequest) (*ChatResponse, error) {
 		}
 	}
 
+	if req.ForceStream {
+		body.Stream = true
+		body.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
+	}
 	start := time.Now()
+	if req.ForceStream {
+		return c.chatStream(req, body, start)
+	}
 	raw, err := c.post(req.ReqCtx, c.endpoint("/chat/completions"), body)
 	if err != nil {
 		return nil, err
@@ -282,54 +301,55 @@ func allText(parts []map[string]any) bool {
 	return true
 }
 
-func (c *OpenAIClient) post(ctx context.Context, u string, payload any) ([]byte, error) {
-	data, err := json.Marshal(payload)
+func (c *OpenAIClient) buildRequest(ctx context.Context, method, u string, data []byte, key string, hasBody bool) (*http.Request, error) {
+	var bodyReader io.Reader
+	if hasBody {
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, bodyReader)
 	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "序列化请求失败", Err: err}
+		return nil, err
+	}
+	if hasBody {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	query := url.Values{}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(data))
-	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "构造请求失败", Err: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c.applyAuth(req, query)
+	c.applyAuth(req, query, key)
 	for k, v := range c.provider.DefaultQuery {
 		query.Set(k, v)
 	}
 	if len(query) > 0 {
 		req.URL.RawQuery = query.Encode()
 	}
+	return req, nil
+}
 
-	resp, err := c.http.Do(req)
+func (c *OpenAIClient) post(ctx context.Context, u string, payload any) ([]byte, error) {
+	data, err := json.Marshal(payload)
 	if err != nil {
-		return nil, &Error{Kind: ErrNetwork, Provider: c.provider.Name, Message: "请求失败", Err: err}
+		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "序列化请求失败", Err: err}
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, &Error{Kind: ErrNetwork, Provider: c.provider.Name, Message: "读取响应失败", Err: err}
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if resp.StatusCode >= 400 {
-		return nil, &Error{
-			Kind: classifyStatus(resp.StatusCode), Provider: c.provider.Name,
-			StatusCode: resp.StatusCode, Message: truncateBody(body),
-		}
+	build := func(rctx context.Context, key string) (*http.Request, error) {
+		return c.buildRequest(rctx, http.MethodPost, u, data, key, true)
 	}
-	return body, nil
+	return doBufferedRequest(ctx, c.provider, c.http, c.pool, build)
 }
 
 func classifyStatus(code int) ErrorKind {
 	switch {
 	case code == http.StatusTooManyRequests:
 		return ErrRateLimit
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+	case code == 529:
+		return ErrOverloaded
+	case code == http.StatusUnauthorized || code == http.StatusPaymentRequired || code == http.StatusForbidden:
 		return ErrAuth
 	case code == http.StatusRequestTimeout || code == http.StatusGatewayTimeout:
 		return ErrTimeout
+	case code == http.StatusConflict:
+		return ErrServer
 	case code >= 500:
 		return ErrServer
 	case code >= 400:
@@ -347,33 +367,50 @@ func truncateBody(b []byte) string {
 	return s
 }
 
-// extractThinkTag 抽出  thinking 标签内的推理内容。
+const (
+	thinkOpenTag   = "\x3cthink\x3e"
+	thinkCloseTag  = "\x3c/think\x3e"
+	legacyCloseTag = "\x3c/response\x3e"
+)
+
+// findThinkClose 返回离 start 最近的合法闭合标签相对位置与长度。
+func findThinkClose(s string) (int, int) {
+	best, bestLen := -1, 0
+	if i := strings.Index(s, thinkCloseTag); i >= 0 {
+		best, bestLen = i, len(thinkCloseTag)
+	}
+	if i := strings.Index(s, legacyCloseTag); i >= 0 && (best < 0 || i < best) {
+		best, bestLen = i, len(legacyCloseTag)
+	}
+	return best, bestLen
+}
+
+// extractThinkTag 抽出 think 标签内的推理内容。
+// 同时兼容真实 </think> 与旧版 </response> 闭合标签。
 func extractThinkTag(s string) string {
-	const open, close = "\x3cthink\x3e", "\x3c/response\x3e"
-	start := strings.Index(s, open)
+	start := strings.Index(s, thinkOpenTag)
 	if start < 0 {
 		return ""
 	}
-	end := strings.Index(s[start:], close)
+	end, _ := findThinkClose(s[start:])
 	if end < 0 {
 		return ""
 	}
-	return strings.TrimSpace(s[start+len(open) : start+end])
+	return strings.TrimSpace(s[start+len(thinkOpenTag) : start+end])
 }
 
-// stripThinkTag 移除  thinking 标签，仅保留正文。
+// stripThinkTag 移除 think 标签，仅保留正文。
 func stripThinkTag(s string) string {
-	const open, close = "\x3cthink\x3e", "\x3c/response\x3e"
 	for {
-		start := strings.Index(s, open)
+		start := strings.Index(s, thinkOpenTag)
 		if start < 0 {
 			return strings.TrimSpace(s)
 		}
-		end := strings.Index(s[start:], close)
-		if end < 0 {
+		relEnd, closeLen := findThinkClose(s[start:])
+		if relEnd < 0 {
 			return strings.TrimSpace(s)
 		}
-		s = s[:start] + s[start+end+len(close):]
+		s = s[:start] + s[start+relEnd+closeLen:]
 	}
 }
 
@@ -438,20 +475,12 @@ func (c *OpenAIClient) EmbedModel(model string, texts []string) ([][]float32, er
 // ListModels 探测提供方可用模型。
 func (c *OpenAIClient) ListModels() ([]string, error) {
 	u := c.endpoint(c.provider.ModelListEndpoint)
-	query := url.Values{}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
-	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "构造请求失败", Err: err}
+	build := func(ctx context.Context, key string) (*http.Request, error) {
+		return c.buildRequest(ctx, http.MethodGet, u, nil, key, false)
 	}
-	c.applyAuth(req, query)
-	resp, err := c.http.Do(req)
+	body, err := doBufferedRequest(context.Background(), c.provider, c.http, c.pool, build)
 	if err != nil {
-		return nil, &Error{Kind: ErrNetwork, Provider: c.provider.Name, Message: "请求失败", Err: err}
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, &Error{Kind: classifyStatus(resp.StatusCode), Provider: c.provider.Name, StatusCode: resp.StatusCode, Message: truncateBody(body)}
+		return nil, err
 	}
 	var parsed struct {
 		Data []struct {

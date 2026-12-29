@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/maibot/maibot/internal/config"
@@ -108,16 +109,19 @@ func atoiSafe(s string) int {
 
 // modelHealth 是单个模型（按 name 索引）的运行时健康档案。
 type modelHealth struct {
-	mu           sync.Mutex
-	consecFails  int     // 连续失败次数（熔断依据）
-	lastFailAt   float64 // 最近失败时间戳
-	emaLatencyMS float64 // 延迟指数滑动平均
-	samples      int     // 延迟样本数
-	inflight     int     // 当前并发请求数
-	totalOK      int64
-	totalFail    int64
-	openUntil    float64 // 熔断打开截止时间（unix 秒）；0 = 未熔断
-	lastSelected float64 // 最近一次被选中的时间（fairness 用）
+	mu            sync.Mutex
+	consecFails   int     // 连续失败次数（熔断依据）
+	lastFailAt    float64 // 最近失败时间戳
+	emaLatencyMS  float64 // 延迟指数滑动平均
+	samples       int     // 延迟样本数
+	inflight      int     // 当前并发请求数
+	totalOK       int64
+	totalFail     int64
+	openUntil     float64   // 熔断/冷却截止时间（unix 秒）；0 = 未熔断
+	lastSelected  float64   // 最近一次被选中的时间（fairness 用）
+	probing       bool      // half-open 探测中（冷却到期后只放行一个请求）
+	cooldownKind  ErrorKind // 当前冷却对应的错误类型
+	lastErrorKind ErrorKind // 最近一次失败类型
 }
 
 // 调度器参数（经验值，可用环境变量覆盖的常量先固定）。
@@ -134,7 +138,7 @@ const (
 	inflightLimit = 4
 )
 
-// Healthy 返回模型当前是否可用（未熔断）。
+// Healthy 返回模型当前是否可用（未熔断/冷却已到）。
 func (h *modelHealth) Healthy() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -147,6 +151,9 @@ func (h *modelHealth) RecordSuccess(latency time.Duration) {
 	defer h.mu.Unlock()
 	h.consecFails = 0
 	h.openUntil = 0
+	h.probing = false
+	h.cooldownKind = ""
+	h.lastErrorKind = ""
 	h.totalOK++
 	ms := float64(latency.Milliseconds())
 	if h.samples == 0 {
@@ -164,9 +171,100 @@ func (h *modelHealth) RecordFailure() {
 	h.consecFails++
 	h.totalFail++
 	h.lastFailAt = nowSeconds()
+	h.probing = false
 	if h.consecFails >= breakerThreshold {
 		h.openUntil = nowSeconds() + breakerCooldown.Seconds()
+		h.cooldownKind = ErrServer
 		h.consecFails = 0
+	}
+}
+
+func cooldownForKind(kind ErrorKind, retryAfter time.Duration) time.Duration {
+	switch kind {
+	case ErrRateLimit, ErrOverloaded:
+		if retryAfter > 0 {
+			if retryAfter > 5*time.Minute {
+				return 5 * time.Minute
+			}
+			return retryAfter
+		}
+		return 30 * time.Second
+	case ErrAuth:
+		return 5 * time.Minute
+	case ErrTimeout:
+		return 20 * time.Second
+	case ErrServer:
+		return 15 * time.Second
+	case ErrNetwork:
+		return 10 * time.Second
+	case ErrBadRequest:
+		return 15 * time.Second
+	default:
+		return 15 * time.Second
+	}
+}
+
+// observeError 按错误类型记录失败并设置对应冷却时长。
+func (h *modelHealth) observeError(err error) {
+	if err == nil {
+		h.RecordFailure()
+		return
+	}
+	kind := ErrUnknown
+	var retryAfter time.Duration
+	var llmErr *Error
+	if errors.As(err, &llmErr) {
+		kind = llmErr.Kind
+		retryAfter = llmErr.RetryAfter
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		kind = ErrTimeout
+	}
+	if kind == ErrCanceled || errors.Is(err, context.Canceled) {
+		// 用户取消/上下文取消不是模型故障，不惩罚健康度。
+		h.mu.Lock()
+		h.probing = false
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := nowSeconds()
+	h.probing = false
+	h.consecFails++
+	h.totalFail++
+	h.lastFailAt = now
+	if h.lastErrorKind != kind {
+		h.consecFails = 1
+	}
+	h.lastErrorKind = kind
+	h.cooldownKind = kind
+	h.openUntil = now + cooldownForKind(kind, retryAfter).Seconds()
+}
+
+// tryStart 尝试占用一次调用机会（处理熔断与 half-open 探测）。
+func (h *modelHealth) tryStart() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := nowSeconds()
+	if h.openUntil != 0 {
+		if now < h.openUntil {
+			return false
+		}
+		// 冷却到期：half-open，只允许一个探测请求。
+		if h.probing {
+			return false
+		}
+		h.probing = true
+	}
+	h.inflight++
+	return true
+}
+
+func (h *modelHealth) endAttempt() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inflight > 0 {
+		h.inflight--
 	}
 }
 
@@ -188,14 +286,23 @@ func (h *modelHealth) Score(base float64) float64 {
 type Tracker struct {
 	mu      sync.Mutex
 	entries map[string]*modelHealth
+	owners  map[string]string
 }
 
 // NewTracker 创建健康追踪器。
-func NewTracker() *Tracker { return &Tracker{entries: map[string]*modelHealth{}} }
+func NewTracker() *Tracker {
+	return &Tracker{entries: map[string]*modelHealth{}, owners: map[string]string{}}
+}
 
 func (t *Tracker) get(name string) *modelHealth {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.entries == nil {
+		t.entries = map[string]*modelHealth{}
+	}
+	if t.owners == nil {
+		t.owners = map[string]string{}
+	}
 	h, ok := t.entries[name]
 	if !ok {
 		h = &modelHealth{}
@@ -204,18 +311,71 @@ func (t *Tracker) get(name string) *modelHealth {
 	return h
 }
 
+func modelLookupKey(m config.ModelInfo) string {
+	if m.APIProvider == "" {
+		return m.Name
+	}
+	return m.APIProvider + "/" + m.Name
+}
+
+// getForModel 按模型（provider/name）取健康档案；兼容按 name 直接注入的旧行为，
+// 并避免不同提供方同名模型共享同一健康状态（name key 冲突）。
+func (t *Tracker) getForModel(m config.ModelInfo) *modelHealth {
+	name := m.Name
+	ownerKey := modelLookupKey(m)
+	t.mu.Lock()
+	if t.entries == nil {
+		t.entries = map[string]*modelHealth{}
+	}
+	if t.owners == nil {
+		t.owners = map[string]string{}
+	}
+	h, ok := t.entries[name]
+	if !ok {
+		h = &modelHealth{}
+		t.entries[name] = h
+		t.owners[name] = ownerKey
+		t.mu.Unlock()
+		return h
+	}
+	existingOwner := t.owners[name]
+	if existingOwner == "" || existingOwner == ownerKey {
+		if existingOwner == "" && m.APIProvider != "" {
+			t.owners[name] = ownerKey
+		}
+		t.mu.Unlock()
+		return h
+	}
+	// 同名但不同 provider：使用独立的 canonical key，避免相互熔断。
+	ck := ownerKey
+	if h2, ok := t.entries[ck]; ok {
+		t.mu.Unlock()
+		return h2
+	}
+	h2 := &modelHealth{}
+	t.entries[ck] = h2
+	t.owners[ck] = ownerKey
+	t.mu.Unlock()
+	return h2
+}
+
 // ObserveStart 标记一次调用开始（并发计数）。
 func (t *Tracker) ObserveStart(modelName string) func(ok bool, latency time.Duration) {
+	return t.ObserveStartDetailed(modelName)
+}
+
+// ObserveStartDetailed 标记调用开始，返回的 finish 回调只负责减少并发计数并记录结果。
+func (t *Tracker) ObserveStartDetailed(modelName string) func(ok bool, latency time.Duration) {
 	h := t.get(modelName)
 	h.mu.Lock()
 	h.inflight++
 	h.mu.Unlock()
-	start := time.Now()
 	return func(ok bool, latency time.Duration) {
 		h.mu.Lock()
-		h.inflight--
+		if h.inflight > 0 {
+			h.inflight--
+		}
 		h.mu.Unlock()
-		_ = start
 		if ok {
 			h.RecordSuccess(latency)
 		} else {
@@ -224,21 +384,53 @@ func (t *Tracker) ObserveStart(modelName string) func(ok bool, latency time.Dura
 	}
 }
 
-// Snapshot 返回健康快照（WebUI 展示用）。
+func (t *Tracker) startAttempt(model config.ModelInfo) (func(), bool) {
+	h := t.getForModel(model)
+	if !h.tryStart() {
+		return nil, false
+	}
+	return h.endAttempt, true
+}
+
+// ObserveSuccess 记录一次成功（重置冷却/失败计数并恢复 half-open）。
+func (t *Tracker) ObserveSuccess(modelName string, latency time.Duration) {
+	t.get(modelName).RecordSuccess(latency)
+}
+
+// ObserveError 按错误类型记录失败冷却（rate limit 用 RetryAfter/默认、
+// auth 较长、server/network 较短），并结束 half-open 探测。
+func (t *Tracker) ObserveError(modelName string, err error) {
+	t.get(modelName).observeError(err)
+}
+
+func (t *Tracker) observeSuccessForModel(m config.ModelInfo, latency time.Duration) {
+	t.getForModel(m).RecordSuccess(latency)
+}
+
+func (t *Tracker) observeErrorForModel(m config.ModelInfo, err error) {
+	t.getForModel(m).observeError(err)
+}
+
+// Snapshot 返回健康快照（WebUI 展示用；保留旧字段并追加冷却/探测信息）。
 func (t *Tracker) Snapshot() map[string]map[string]any {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := map[string]map[string]any{}
+	now := nowSeconds()
 	for name, h := range t.entries {
 		h.mu.Lock()
 		out[name] = map[string]any{
-			"healthy":        h.openUntil == 0 || nowSeconds() >= h.openUntil,
-			"consec_fails":   h.consecFails,
-			"ema_latency_ms": int64(h.emaLatencyMS),
-			"samples":        h.samples,
-			"inflight":       h.inflight,
-			"total_ok":       h.totalOK,
-			"total_fail":     h.totalFail,
+			"healthy":         h.openUntil == 0 || now >= h.openUntil,
+			"consec_fails":    h.consecFails,
+			"ema_latency_ms":  int64(h.emaLatencyMS),
+			"samples":         h.samples,
+			"inflight":        h.inflight,
+			"total_ok":        h.totalOK,
+			"total_fail":      h.totalFail,
+			"open_until":      h.openUntil,
+			"cooldown_kind":   string(h.cooldownKind),
+			"last_error_kind": string(h.lastErrorKind),
+			"probing":         h.probing,
 		}
 		h.mu.Unlock()
 	}
@@ -272,7 +464,7 @@ func OrderAuto(models []config.ModelInfo, taskName string, tracker *Tracker) []c
 	}
 	out := make([]scored, 0, len(models))
 	for i, m := range models {
-		health := tracker.get(m.Name)
+		health := tracker.getForModel(m)
 		base := 0.0
 		if !health.Healthy() {
 			base += 1e9 // 熔断模型沉底，但保留兜底可能
@@ -325,7 +517,7 @@ func OrderFastest(models []config.ModelInfo, tracker *Tracker) []config.ModelInf
 	}
 	pairs := make([]pair, 0, len(models))
 	for i, m := range models {
-		h := tracker.get(m.Name)
+		h := tracker.getForModel(m)
 		score := h.Score(0)
 		if !h.Healthy() {
 			score += 1e9
@@ -356,17 +548,23 @@ func OrderCapability(models []config.ModelInfo) []config.ModelInfo {
 	return sorted
 }
 
+var errAllModelsCooling = &Error{Kind: ErrRateLimit, Message: "所有候选模型均在冷却或熔断中"}
+
 // CompleteWithQuality 是 Complete 的增强版：
-// 按 auto 策略排序、跳过熔断模型、调用后记录健康度、
-// 支持软超时（firstTokenTimeout 之前无响应则切换下一个模型）。
+// 按策略排序、跳过熔断/冷却中模型（冷却到期后 half-open 探测一次）、
+// 调用后按错误类型记录健康度、支持硬超时与流式首 token 超时切换候选。
 func (m *Manager) CompleteWithQuality(ctx context.Context, taskName string, req *ChatRequest) (*ChatResponse, config.ModelInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req == nil {
+		req = &ChatRequest{}
+	}
 	if ov, ok := ModelOverrideFrom(ctx); ok {
 		return m.completeOverride(ctx, taskName, ov, req)
 	}
-	if req != nil {
-		if ov, ok := ModelOverrideFrom(req.ReqCtx); ok {
-			return m.completeOverride(ctx, taskName, ov, req)
-		}
+	if ov, ok := ModelOverrideFrom(req.ReqCtx); ok {
+		return m.completeOverride(ctx, taskName, ov, req)
 	}
 	cfg := m.Config()
 	if cfg == nil {
@@ -415,30 +613,78 @@ func (m *Manager) CompleteWithQuality(ctx context.Context, taskName string, req 
 	}
 
 	var lastErr error
+	skippedCount := 0
 	for _, model := range candidates {
-		health := DefaultTracker.get(model.Name)
-		if !health.Healthy() {
-			m.log.Debugf("模型 %s 熔断中，跳过", model.Name)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, config.ModelInfo{}, ctxErr
+		}
+		finish, allowed := DefaultTracker.startAttempt(model)
+		if !allowed {
+			skippedCount++
+			m.log.Debugf("模型 %s 熔断/冷却中，跳过", model.Name)
 			continue
 		}
 
 		// hard_timeout 硬超时：单模型超过配置秒数仍未返回即放弃，
 		// 切换下一个候选（防止慢模型拖死整条链路）。
 		callCtx := ctx
-		cancel := func() {}
+		cancelHard := func() {}
 		if task.HardTimeout > 0 {
-			callCtx, cancel = context.WithTimeout(ctx,
+			callCtx, cancelHard = context.WithTimeout(ctx,
 				time.Duration(task.HardTimeout*float64(time.Second)))
 		}
-		done := DefaultTracker.ObserveStart(model.Name)
-		resp, err := m.callModelWithContext(callCtx, model, req, taskName)
-		cancel()
-		done(err == nil, measure(err, resp))
-		if errors.Is(err, context.DeadlineExceeded) {
-			m.log.Warnf("模型 %s 超过硬超时 %.0fs，切换下一个候选", model.Name, task.HardTimeout)
-			continue
+
+		preparedReq := *req
+		preparedReq.ReqCtx = callCtx
+		var firstTimedOut atomic.Bool
+		var firstTimer *time.Timer
+		var firstCancel context.CancelFunc
+		if task.FirstTokenTimeout > 0 && m.willUseOpenAIStream(model, req) {
+			ftCtx, fc := context.WithCancel(callCtx)
+			firstCancel = fc
+			timer := time.AfterFunc(time.Duration(task.FirstTokenTimeout*float64(time.Second)), func() {
+				firstTimedOut.Store(true)
+				fc()
+			})
+			firstTimer = timer
+			prevOnDelta := preparedReq.OnDelta
+			preparedReq.OnDelta = func(contentDelta, reasoningDelta string) {
+				timer.Stop()
+				if prevOnDelta != nil {
+					prevOnDelta(contentDelta, reasoningDelta)
+				}
+			}
+			prevFirstDelta := preparedReq.onFirstDelta
+			preparedReq.onFirstDelta = func() {
+				timer.Stop()
+				if prevFirstDelta != nil {
+					prevFirstDelta()
+				}
+			}
+			callCtx = ftCtx
+			preparedReq.ReqCtx = ftCtx
+		}
+
+		resp, err := m.callModelWithContext(callCtx, model, &preparedReq, taskName)
+		if firstTimer != nil {
+			firstTimer.Stop()
+		}
+		if firstCancel != nil {
+			firstCancel()
+		}
+		cancelHard()
+		finish()
+		firstTimeout := firstTimedOut.Load()
+		if firstTimeout && err != nil {
+			err = &Error{
+				Kind:     ErrTimeout,
+				Provider: model.APIProvider,
+				Model:    model.Name,
+				Message:  "流式首 token 超时",
+			}
 		}
 		if err == nil {
+			DefaultTracker.observeSuccessForModel(model, measure(err, resp))
 			if resp.Model == "" {
 				resp.Model = model.Name
 			}
@@ -449,14 +695,29 @@ func (m *Manager) CompleteWithQuality(ctx context.Context, taskName string, req 
 			}
 			return resp, model, nil
 		}
+		DefaultTracker.observeErrorForModel(model, err)
+		if firstTimeout {
+			m.log.Warnf("模型 %s 首 token 超时 %.2fs，切换下一个候选", model.Name, task.FirstTokenTimeout)
+			lastErr = err
+			continue
+		}
+		if errors.Is(err, context.DeadlineExceeded) && !errors.Is(ctx.Err(), context.Canceled) {
+			m.log.Warnf("模型 %s 超过硬超时 %.0fs，切换下一个候选", model.Name, task.HardTimeout)
+			lastErr = err
+			continue
+		}
 		lastErr = err
-		select {
-		case <-ctx.Done():
-			return nil, config.ModelInfo{}, ctx.Err()
-		default:
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, config.ModelInfo{}, ctxErr
 		}
 	}
-	return nil, config.ModelInfo{}, lastErr
+	if lastErr != nil {
+		return nil, config.ModelInfo{}, lastErr
+	}
+	if skippedCount > 0 {
+		return nil, config.ModelInfo{}, errAllModelsCooling
+	}
+	return nil, config.ModelInfo{}, errNoModels
 }
 
 var errNoModels = &Error{Kind: ErrUnknown, Message: "没有可用模型"}
@@ -481,7 +742,7 @@ func (t *Tracker) AutoRouteJSON(models []config.ModelInfo, taskName string) []by
 	ordered := OrderAuto(models, taskName, t)
 	out := make([]map[string]any, 0, len(ordered))
 	for _, m := range ordered {
-		health := t.get(m.Name)
+		health := t.getForModel(m)
 		out = append(out, map[string]any{
 			"name":       m.Name,
 			"identifier": m.ModelIdentifier,

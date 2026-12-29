@@ -13,10 +13,12 @@ import (
 // single request whose context carries it; other sessions/groups keep using
 // the configured provider list.
 type ModelOverride struct {
-	Provider string
-	BaseURL  string
-	Model    string
-	APIKey   string
+	Provider   string
+	BaseURL    string
+	Model      string
+	APIKey     string
+	APIKeys    []string
+	ClientType string
 }
 
 // IsZero reports whether no override field is set.
@@ -24,7 +26,9 @@ func (o ModelOverride) IsZero() bool {
 	return strings.TrimSpace(o.Provider) == "" &&
 		strings.TrimSpace(o.BaseURL) == "" &&
 		strings.TrimSpace(o.Model) == "" &&
-		strings.TrimSpace(o.APIKey) == ""
+		strings.TrimSpace(o.APIKey) == "" &&
+		len(o.APIKeys) == 0 &&
+		strings.TrimSpace(o.ClientType) == ""
 }
 
 type modelOverrideKey struct{}
@@ -78,23 +82,55 @@ func (m *Manager) completeOverride(ctx context.Context, taskName string, ov *Mod
 			}
 		}
 	}
+	inheritedClientType := provider.ClientType
 	provider.Name = providerName
 	if strings.TrimSpace(ov.BaseURL) != "" {
 		provider.BaseURL = strings.TrimSpace(ov.BaseURL)
 	}
-	if strings.TrimSpace(ov.APIKey) != "" {
-		provider.APIKey = strings.TrimSpace(ov.APIKey)
+	if strings.TrimSpace(ov.ClientType) != "" {
+		provider.ClientType = strings.TrimSpace(ov.ClientType)
+		if provider.ClientType == "anthropic" && inheritedClientType != "anthropic" {
+			// 从 OpenAI/Gemini 切换到 Anthropic 覆盖时重置为 Anthropic 默认鉴权。
+			provider.AuthType = config.AuthHeader
+			provider.AuthHeaderName = ""
+			provider.AuthHeaderPrefix = ""
+			provider.AuthQueryName = ""
+		}
 	}
-	if provider.AuthType == "" {
-		provider.AuthType = config.AuthBearer
+	if len(ov.APIKeys) > 0 {
+		keys := make([]string, 0, len(ov.APIKeys)+1)
+		if strings.TrimSpace(ov.APIKey) != "" {
+			keys = append(keys, strings.TrimSpace(ov.APIKey))
+		}
+		keys = append(keys, ov.APIKeys...)
+		provider.APIKey = ""
+		provider.APIKeys = keys
+	} else if strings.TrimSpace(ov.APIKey) != "" {
+		provider.APIKey = strings.TrimSpace(ov.APIKey)
+		// 单 key 覆盖不能与旧提供方密钥池混用。
+		provider.APIKeys = nil
 	}
 	if provider.ClientType == "" {
 		provider.ClientType = "openai"
 	}
-	if provider.AuthHeaderName == "" {
-		provider.AuthHeaderName = "Authorization"
+	if provider.AuthType == "" {
+		if provider.ClientType == "anthropic" {
+			provider.AuthType = config.AuthHeader
+			if provider.AuthHeaderName == "" {
+				provider.AuthHeaderName = "x-api-key"
+			}
+		} else {
+			provider.AuthType = config.AuthBearer
+		}
 	}
-	if provider.AuthHeaderPrefix == "" {
+	if provider.AuthHeaderName == "" {
+		if provider.ClientType == "anthropic" && provider.AuthType == config.AuthHeader {
+			provider.AuthHeaderName = "x-api-key"
+		} else {
+			provider.AuthHeaderName = "Authorization"
+		}
+	}
+	if provider.AuthHeaderPrefix == "" && provider.ClientType != "anthropic" {
 		provider.AuthHeaderPrefix = "Bearer"
 	}
 	if provider.AuthQueryName == "" {
@@ -119,7 +155,7 @@ func (m *Manager) completeOverride(ctx context.Context, taskName string, ov *Mod
 	if modelName == "" {
 		return nil, config.ModelInfo{}, fmt.Errorf("群级模型覆盖缺少 model")
 	}
-	if strings.TrimSpace(provider.BaseURL) == "" && provider.ClientType != "gemini" {
+	if strings.TrimSpace(provider.BaseURL) == "" && provider.ClientType != "gemini" && provider.ClientType != "anthropic" {
 		return nil, config.ModelInfo{}, fmt.Errorf("群级模型覆盖缺少 base_url")
 	}
 
@@ -127,6 +163,9 @@ func (m *Manager) completeOverride(ctx context.Context, taskName string, ov *Mod
 	prepared := *req
 	prepared.Model = modelName
 	prepared.ReqCtx = ctx
+	if provider.ForceStreamMode {
+		prepared.ForceStream = true
+	}
 	if prepared.MaxTokens == nil && task.MaxTokens > 0 {
 		v := task.MaxTokens
 		prepared.MaxTokens = &v

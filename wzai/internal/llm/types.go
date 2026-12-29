@@ -144,6 +144,10 @@ type ChatRequest struct {
 	ResponseFormat *ResponseFormat
 	ExtraBody      map[string]any
 	ForceStream    bool
+	// OnDelta 是流式调用时的增量回调（正文增量、推理增量）。为 nil 时仅内部聚合。
+	OnDelta func(contentDelta, reasoningDelta string)
+	// onFirstDelta 是内部首 token 计时钩子（任意 choice delta 到达即视为首 token）。
+	onFirstDelta func()
 }
 
 // ToolCall 是一次工具调用。
@@ -220,6 +224,7 @@ type ErrorKind string
 // 错误分类常量。
 const (
 	ErrRateLimit  ErrorKind = "rate_limit"
+	ErrOverloaded ErrorKind = "overloaded"
 	ErrTimeout    ErrorKind = "timeout"
 	ErrAuth       ErrorKind = "auth"
 	ErrBadRequest ErrorKind = "bad_request"
@@ -240,6 +245,8 @@ type Error struct {
 	Model      string
 	StatusCode int
 	Message    string
+	// RetryAfter 是服务端建议的重试等待时间（从 Retry-After 等响应头解析）。
+	RetryAfter time.Duration
 	Err        error
 }
 
@@ -261,7 +268,7 @@ func (e *Error) Unwrap() error { return e.Err }
 // Retryable 判断该错误是否值得重试。
 func (e *Error) Retryable() bool {
 	switch e.Kind {
-	case ErrRateLimit, ErrTimeout, ErrServer, ErrNetwork:
+	case ErrRateLimit, ErrOverloaded, ErrTimeout, ErrServer, ErrNetwork:
 		return true
 	default:
 		return false

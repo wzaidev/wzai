@@ -14,6 +14,8 @@
 - **群级沙盒目标与辅助任务群级模型**：`group_settings.sandbox_target` 下传到工具执行 context，MultiExecutor 优先级为显式参数 > 群级 > Agent 默认 > 唯一目标 > 本地，未知目标 fail closed；压缩摘要、记忆自动化、VLM、智能审批 judge、review、子代理与学习循环等辅助 LLM 调用通过 context 捕获并复用当前群的模型覆盖，不跨群泄漏。
 - **Bundle 外置插件 ABI**：一个动态库可通过 `plugin.register` 声明 `kind: "bundle"` 与多个适配器，宿主按适配器独立注册/权限审批/schema/启停；方法经 `bundle.dispatch` 路由，共享底层库引用计数与调用串行锁；支持重扫复用父库与独立释放。
 - **Alpine/musl 插件市场支持**：市场识别 musl libc 平台（`linux-musl-amd64`/`linux-musl-arm64`）并允许 `kind: "bundle"`。
+- **LLM 调用可靠性与协议增强**：提供方支持多密钥池（`api_keys` 合并去重、按 `Retry-After`/`key_cooldown` 冷却轮换，OpenAI Chat/Responses/Gemini/Anthropic 共用，全冷却时明确报错不忙等）；`llm.Error` 增加 `RetryAfter` 并解析 `Retry-After`/`Retry-After-Ms`/`x-ratelimit-reset-*`，新增 `ErrOverloaded`（529）；Manager 改为指数退避 + 抖动 + `retry_max_interval` 上限，等待可被 ctx 立即取消，非重试错误不重试，保留最后一次候选错误；Tracker 按错误类型冷却并支持 half-open 单探测恢复，修复同名不同提供方模型健康冲突与全部候选跳过时返回 nil 错误的问题；OpenAI Chat 支持 `force_stream_mode` SSE 流式聚合（文本/推理/多 tool_calls/usage、空闲超时、`OnDelta`）与 `first_token_timeout` 候选切换；新增 Anthropic Messages 原生客户端（system/tools/tool_use/tool_result/image、prompt caching、usage/错误分类、`/v1/models`、`ListModels`）；think 标签同时兼容 `</think>` 与旧 `</response>`；新增 Manager/Tracker 可观测统计（不含密钥明文）。
+- **模型配置文档补充**：`docs/guide/configuration.md` 增加多密钥池、key 冷却、重试/退避、流式/强制流式、首 token/流空闲超时、prompt caching、故障切换与 Anthropic 协议字段说明。
 
 
 ## [1.2.0] - 2026-12-28

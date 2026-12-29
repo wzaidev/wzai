@@ -253,6 +253,7 @@ func DefaultModelConfig() *ModelConfig {
 				DefaultHeaders: map[string]string{}, DefaultQuery: map[string]string{},
 				ModelListEndpoint: "/models", ReasoningParseMode: ReasoningAuto,
 				ToolArgumentParseMode: ToolArgAuto, MaxRetry: 3, Timeout: 120, RetryInterval: 4,
+				KeyCooldown: 60, RetryMaxInterval: 60, StreamIdleTimeout: 60,
 			},
 		},
 		Models: []ModelInfo{

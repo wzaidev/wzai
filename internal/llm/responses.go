@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,15 +16,23 @@ import (
 type ResponsesClient struct {
 	provider config.APIProvider
 	http     *http.Client
+	pool     *KeyPool
 }
 
 // NewResponsesClient 依据提供方配置创建 Responses 客户端。
 func NewResponsesClient(provider config.APIProvider) *ResponsesClient {
+	return newResponsesClientWithPool(provider, newProviderKeyPool(provider))
+}
+
+func newResponsesClientWithPool(provider config.APIProvider, pool *KeyPool) *ResponsesClient {
 	timeout := time.Duration(provider.Timeout) * time.Second
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	return &ResponsesClient{provider: provider, http: &http.Client{Timeout: timeout}}
+	if pool == nil {
+		pool = newProviderKeyPool(provider)
+	}
+	return &ResponsesClient{provider: provider, http: &http.Client{Timeout: timeout}, pool: pool}
 }
 
 // Name 返回客户端类型。
@@ -40,22 +46,28 @@ func (c *ResponsesClient) endpoint(path string) string {
 	return base + "/v1" + path
 }
 
-func (c *ResponsesClient) applyAuth(req *http.Request, query url.Values) {
+func (c *ResponsesClient) applyAuth(req *http.Request, query url.Values, key string) {
 	switch c.provider.AuthType {
 	case config.AuthNone:
 	case config.AuthHeader:
-		value := c.provider.APIKey
+		value := key
 		if c.provider.AuthHeaderPrefix != "" {
-			value = c.provider.AuthHeaderPrefix + " " + c.provider.APIKey
+			value = c.provider.AuthHeaderPrefix + " " + key
 		}
 		req.Header.Set(c.provider.AuthHeaderName, value)
 	case config.AuthQuery:
-		query.Set(c.provider.AuthQueryName, c.provider.APIKey)
+		query.Set(c.provider.AuthQueryName, key)
 	default:
-		req.Header.Set("Authorization", "Bearer "+c.provider.APIKey)
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	for k, v := range c.provider.DefaultHeaders {
 		req.Header.Set(k, v)
+	}
+	if c.provider.Organization != "" {
+		req.Header.Set("OpenAI-Organization", c.provider.Organization)
+	}
+	if c.provider.Project != "" {
+		req.Header.Set("OpenAI-Project", c.provider.Project)
 	}
 }
 
@@ -163,53 +175,46 @@ func (c *ResponsesClient) Chat(req *ChatRequest) (*ChatResponse, error) {
 	return resp, nil
 }
 
-// post 发一次 POST 请求。
+// post 发一次带密钥轮换的 POST 请求。
 //
-// ⚠️ ctx 必须真的用上（`http.NewRequestWithContext`）：
-// `Request.ReqCtx` 的契约写的是「硬超时/取消从此传导到 HTTP 层」——
-// 之前这里用的是 `http.NewRequest`（**不带 ctx**）⇒
-// 运行期的取消与硬超时**根本到不了在途的 HTTP 请求**，
-// 于是「用户按了停止，模型还在烧钱」✗。
+// ctx 始终用 `http.NewRequestWithContext` 传导（取消/硬超时直达 HTTP 层）。
 func (c *ResponsesClient) post(ctx context.Context, u string, payload any) ([]byte, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "序列化请求失败", Err: err}
 	}
-	query := url.Values{}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(data))
-	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "构造请求失败", Err: err}
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	req.Header.Set("Content-Type", "application/json")
-	c.applyAuth(req, query)
-	if len(query) > 0 {
-		req.URL.RawQuery = query.Encode()
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil, &Error{Kind: ErrCanceled, Provider: c.provider.Name, Message: "请求被取消", Err: err}
+	build := func(rctx context.Context, key string) (*http.Request, error) {
+		query := url.Values{}
+		req, err := http.NewRequestWithContext(rctx, http.MethodPost, u, bytes.NewReader(data))
+		if err != nil {
+			return nil, err
 		}
-		return nil, &Error{Kind: ErrNetwork, Provider: c.provider.Name, Message: "请求失败", Err: err}
+		req.Header.Set("Content-Type", "application/json")
+		c.applyAuth(req, query, key)
+		for k, v := range c.provider.DefaultQuery {
+			query.Set(k, v)
+		}
+		if len(query) > 0 {
+			req.URL.RawQuery = query.Encode()
+		}
+		return req, nil
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, &Error{Kind: classifyStatus(resp.StatusCode), Provider: c.provider.Name, StatusCode: resp.StatusCode, Message: truncateBody(body)}
-	}
-	return body, nil
+	return doBufferedRequest(ctx, c.provider, c.http, c.pool, build)
 }
 
 // Embed 通过 Responses 提供方的 embeddings 端点生成嵌入。
 func (c *ResponsesClient) Embed(texts []string) ([][]float32, error) {
-	delegate := NewOpenAIClient(c.provider)
+	delegate := newOpenAIClientWithPool(c.provider, c.pool)
 	delegate.provider.BaseURL = c.provider.BaseURL
 	return delegate.Embed(texts)
 }
 
 // ListModels 探测提供方可用模型。
 func (c *ResponsesClient) ListModels() ([]string, error) {
-	delegate := NewOpenAIClient(c.provider)
+	delegate := newOpenAIClientWithPool(c.provider, c.pool)
 	return delegate.ListModels()
 }
 

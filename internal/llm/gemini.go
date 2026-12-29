@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,15 +16,23 @@ import (
 type GeminiClient struct {
 	provider config.APIProvider
 	http     *http.Client
+	pool     *KeyPool
 }
 
 // NewGeminiClient 依据提供方配置创建 Gemini 客户端。
 func NewGeminiClient(provider config.APIProvider) *GeminiClient {
+	return newGeminiClientWithPool(provider, newProviderKeyPool(provider))
+}
+
+func newGeminiClientWithPool(provider config.APIProvider, pool *KeyPool) *GeminiClient {
 	timeout := time.Duration(provider.Timeout) * time.Second
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	return &GeminiClient{provider: provider, http: &http.Client{Timeout: timeout}}
+	if pool == nil {
+		pool = newProviderKeyPool(provider)
+	}
+	return &GeminiClient{provider: provider, http: &http.Client{Timeout: timeout}, pool: pool}
 }
 
 // Name 返回客户端类型。
@@ -106,12 +112,8 @@ func (c *GeminiClient) Chat(req *ChatRequest) (*ChatResponse, error) {
 	if geminiModel == "" {
 		geminiModel = c.provider.Name
 	}
-	u := c.baseURL() + "/models/" + geminiModel + ":generateContent"
-	if c.provider.AuthType != config.AuthNone {
-		u += "?key=" + url.QueryEscape(c.provider.APIKey)
-	}
 	start := time.Now()
-	raw, err := c.post(reqContext(req), u, payload)
+	raw, err := c.postModel(reqContext(req), geminiModel, "generateContent", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -178,39 +180,49 @@ func (c *GeminiClient) Chat(req *ChatRequest) (*ChatResponse, error) {
 	return resp, nil
 }
 
-// post 发一次 POST 请求。
-//
-// ⚠️ ctx 必须真的用上（`http.NewRequestWithContext`）：
-// `Request.ReqCtx` 的契约写的是「硬超时/取消从此传导到 HTTP 层」——
-// 之前这里用的是 `http.NewRequest`（**不带 ctx**）⇒
-// 运行期的取消与硬超时**根本到不了在途的 HTTP 请求**，
-// 于是「用户按了停止，模型还在烧钱」✗。
-func (c *GeminiClient) post(ctx context.Context, u string, payload any) ([]byte, error) {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "序列化请求失败", Err: err}
-	}
+func (c *GeminiClient) buildPostRequest(ctx context.Context, u string, data []byte, key string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(data))
 	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "构造请求失败", Err: err}
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range c.provider.DefaultHeaders {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.http.Do(req)
+	return req, nil
+}
+
+// postModel 发一次带密钥轮换的 POST 请求。
+//
+// ctx 始终用 `http.NewRequestWithContext` 传导（取消/硬超时直达 HTTP 层）。
+func (c *GeminiClient) postModel(ctx context.Context, model, action string, payload any) ([]byte, error) {
+	data, err := json.Marshal(payload)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil, &Error{Kind: ErrCanceled, Provider: c.provider.Name, Message: "请求被取消", Err: err}
+		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "序列化请求失败", Err: err}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	path := "/models/" + model + ":" + action
+	query := url.Values{}
+	for k, v := range c.provider.DefaultQuery {
+		query.Set(k, v)
+	}
+	build := func(rctx context.Context, key string) (*http.Request, error) {
+		q := url.Values{}
+		for k, v := range query {
+			q[k] = append([]string(nil), v...)
 		}
-		return nil, &Error{Kind: ErrNetwork, Provider: c.provider.Name, Message: "请求失败", Err: err}
+		if c.provider.AuthType != config.AuthNone {
+			q.Set("key", key)
+		}
+		u := c.baseURL() + path
+		if len(q) > 0 {
+			u += "?" + q.Encode()
+		}
+		return c.buildPostRequest(rctx, u, data, key)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, &Error{Kind: classifyStatus(resp.StatusCode), Provider: c.provider.Name, StatusCode: resp.StatusCode, Message: truncateBody(body)}
-	}
-	return body, nil
+	return doBufferedRequest(ctx, c.provider, c.http, c.pool, build)
 }
 
 // Embed 通过 embedContent 生成嵌入。
@@ -226,11 +238,7 @@ func (c *GeminiClient) EmbedModel(model string, texts []string) ([][]float32, er
 	out := make([][]float32, 0, len(texts))
 	for _, text := range texts {
 		payload := map[string]any{"content": map[string]any{"parts": []map[string]any{{"text": text}}}}
-		u := c.baseURL() + "/models/" + model + ":embedContent"
-		if c.provider.AuthType != config.AuthNone {
-			u += "?key=" + url.QueryEscape(c.provider.APIKey)
-		}
-		raw, err := c.post(context.Background(), u, payload)
+		raw, err := c.postModel(context.Background(), model, "embedContent", payload)
 		if err != nil {
 			return nil, err
 		}
@@ -249,25 +257,30 @@ func (c *GeminiClient) EmbedModel(model string, texts []string) ([][]float32, er
 
 // ListModels 探测 Gemini 可用模型。
 func (c *GeminiClient) ListModels() ([]string, error) {
-	u := c.baseURL() + "/models"
-	if c.provider.AuthType != config.AuthNone {
-		u += "?key=" + url.QueryEscape(c.provider.APIKey)
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
-	if err != nil {
-		return nil, &Error{Kind: ErrBadRequest, Provider: c.provider.Name, Message: "构造请求失败", Err: err}
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil, &Error{Kind: ErrCanceled, Provider: c.provider.Name, Message: "请求被取消", Err: err}
+	build := func(ctx context.Context, key string) (*http.Request, error) {
+		q := url.Values{}
+		for k, v := range c.provider.DefaultQuery {
+			q.Set(k, v)
 		}
-		return nil, &Error{Kind: ErrNetwork, Provider: c.provider.Name, Message: "请求失败", Err: err}
+		if c.provider.AuthType != config.AuthNone {
+			q.Set("key", key)
+		}
+		u := c.baseURL() + "/models"
+		if len(q) > 0 {
+			u += "?" + q.Encode()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range c.provider.DefaultHeaders {
+			req.Header.Set(k, v)
+		}
+		return req, nil
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, &Error{Kind: classifyStatus(resp.StatusCode), Provider: c.provider.Name, StatusCode: resp.StatusCode, Message: truncateBody(body)}
+	body, err := doBufferedRequest(context.Background(), c.provider, c.http, c.pool, build)
+	if err != nil {
+		return nil, err
 	}
 	var parsed struct {
 		Models []struct {

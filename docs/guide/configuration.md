@@ -79,6 +79,36 @@ model_list = ["deepseek-chat"]
 
 > 可选模型/任务档位（`model_task_config.*`）与原版配置保持兼容；只填一个模型时，未显式配置的任务会按回退规则复用它。
 
+### 模型调用可靠性与协议选项
+
+`[[api_providers]]` 支持以下可选字段（旧配置不写时保持原有行为）：
+
+```toml
+[[api_providers]]
+name = "MyProvider"
+base_url = "https://api.example.com"
+api_key = "sk-primary"          # 兼容旧字段
+api_keys = ["sk-a", "sk-b"]     # 多密钥池；与 api_key 合并去重，忽略空值；不会输出到 JSON/日志
+key_cooldown = 60               # 单 key 鉴权/限流错误后的默认冷却秒数（默认 60）
+client_type = "openai"          # openai | openai_responses | gemini | anthropic
+max_retry = 3                   # 单模型重试次数（含首次请求，最少 1）
+retry_interval = 4              # 指数退避基础秒数（默认 4）
+retry_max_interval = 60         # 指数退避 / Retry-After 等待上限秒数（默认 60）
+timeout = 120                   # 非流式请求总超时秒数
+stream_idle_timeout = 60        # 流式响应空闲超时秒数（无新字节触发 ErrTimeout，默认 60）
+force_stream_mode = false       # 提供方下模型默认走流式聚合
+prompt_caching = false          # Anthropic Messages prompt caching（等价 anthropic_cache）
+anthropic_cache = false
+```
+
+- **多密钥池与冷却**：Manager 为每个提供方维护互不共享的密钥池，OpenAI Chat / Responses / Gemini / Anthropic 客户端统一使用。请求层遇到 `401/402/403/429/529` 等密钥级错误时，会按 `Retry-After`（秒/HTTP-date/`Retry-After-Ms`/`x-ratelimit-reset-*`）或 `key_cooldown` 冷却当前 key 并自动换下一个可用 key（复用请求 body，最多尝试 key 数量次）；其他错误（如 `400`）不换 key。所有 key 均在冷却时返回带最早恢复 `Retry-After` 的明确错误，不会阻塞忙等。调用成功后清除该 key 的失败计数与冷却。
+- **重试与退避**：Manager 对可重试错误（限流/过载/超时/服务端/网络）使用指数退避 + ±20% 抖动，等待上限为 `retry_max_interval`；服务端给出 `Retry-After` 时优先使用并受上限约束。等待通过 `ctx.Done()` 可立即取消并返回取消错误；参数错误、鉴权失败、上下文长度超限等非重试错误不会反复重试。重试耗尽或失败时按候选顺序切换下一个模型并保留最后一次错误。
+- **模型健康/熔断**：`CompleteWithQuality` 会按错误类型记录冷却（速率限制使用 `Retry-After`/默认值、鉴权较长、服务端/网络较短），冷却到期后进入 half-open，仅放行一个探测请求，成功即恢复、失败重新冷却；同名但不同提供方的模型拥有独立健康状态。所有候选都在冷却时返回明确错误。可通过 `Manager.Stats()` / `Manager.KeyPoolSnapshots()` 读取统计（key 仅暴露数量/冷却状态，不含明文），旧 `Tracker.Snapshot()` 字段保持兼容。
+- **OpenAI Chat 流式聚合**：模型配置 `force_stream_mode = true` 或提供方 `force_stream_mode = true` 时，OpenAI Chat 客户端发送 `stream: true` 与 `stream_options.include_usage: true`，内部聚合 SSE（文本、`reasoning_content`/`reasoning`、多个 `tool_calls` delta、`finish_reason`、usage/cached tokens、id/model）并返回与非流式一致的 `ChatResponse`；可选 `ChatRequest.OnDelta` 接收正文/推理增量。流式调用不启用 `http.Client.Timeout` 整请求截断，改用 `stream_idle_timeout` 空闲超时与上下文取消。Responses/Gemini 当前忽略 ForceStream 保持非流式；Anthropic 若被要求 ForceStream 会降级为非流式（语义一致，但不触发 OnDelta）。
+- **首 token 超时**：`[model_task_config.*]` 可设置 `first_token_timeout = 5.0`（秒，默认 0 关闭）；仅对实际走 OpenAI 流式的候选生效，在首 token 到达前超时会取消当前请求并切换下一个候选，同时记录超时错误冷却。
+- **Anthropic 原生协议**：`client_type = "anthropic"` 默认 BaseURL `https://api.anthropic.com`（按 `/v1/messages` 拼接，兼容 base_url 带 `/v1` 或完整 `/v1/messages`），默认 `x-api-key` 鉴权与 `anthropic-version: 2023-06-01`（可由 `default_headers` 覆盖，也支持 `auth_type`/`auth_header_name`/`auth_header_prefix`/`default_query`/`organization`）。system 消息合并为顶层 `system`；user/assistant/tool 转为 Anthropic content blocks（text、base64 image、tool_use、tool_result；远程图片 URL 会降级为文本占位）；tools 转为 `{name, description, input_schema}`，`tool_choice` 映射 `auto`/`any`/`tool`；`max_tokens` 缺省为 4096；响应解析 text/thinking/tool_use、`stop_reason`、input/output/cache usage，错误体按 `rate_limit_error`/`overloaded_error`/`authentication_error`/`invalid_request_error` 等映射错误分类，`ListModels` 调 `/v1/models`，`Embed` 明确返回不支持。历史 assistant reasoning/thinking 不回传（缺少原始 signature 会被拒绝）；开启 `prompt_caching` 或 `anthropic_cache` 时会对 system 与最后一条 user 内容加 `cache_control: {"type":"ephemeral"}`。
+- **Think 标签兼容**：响应正文同时支持真实 `</think>` 与旧版 `</response>` 闭合标签，推理内容会抽取到 `Reasoning` 并从 `Content` 剥离。
+
 ## wzai.yaml
 
 向导默认生成的 `wzai.yaml` 示例（接入方式留空，`adapters: {}`，启动后后台配置）：
