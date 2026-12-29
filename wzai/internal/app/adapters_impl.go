@@ -227,7 +227,17 @@ func (h *memoryFlowHook) OnIncomingMessage(ctx context.Context, message *datamod
 	if message.MessageInfo.GroupInfo != nil {
 		groupID = message.MessageInfo.GroupInfo.GroupID
 	}
-	h.flow.OnIncomingMessage(message.SessionID, message.MessageInfo.UserInfo.UserID, groupID, message.Timestamp)
+	// 后台摘要 worker 不能持有请求的取消/超时，但需要保留本次消息所在群的
+	// 模型覆盖（只拷贝 override 值到全新 context，不跨会话共享）。
+	summaryCtx := context.Background()
+	if ov, ok := llm.ModelOverrideFrom(ctx); ok {
+		summaryCtx = llm.WithModelOverride(summaryCtx, *ov)
+	} else if ov := message.ModelOverride; ov != nil && (ov.Provider != "" || ov.BaseURL != "" || ov.Model != "" || ov.APIKey != "") {
+		summaryCtx = llm.WithModelOverride(summaryCtx, llm.ModelOverride{
+			Provider: ov.Provider, BaseURL: ov.BaseURL, Model: ov.Model, APIKey: ov.APIKey,
+		})
+	}
+	h.flow.OnIncomingMessageWithContext(summaryCtx, message.SessionID, message.MessageInfo.UserInfo.UserID, groupID, message.Timestamp)
 	return nil
 }
 
@@ -431,6 +441,7 @@ func (v *vlmClient) GenerateImageDescription(ctx context.Context, imageBase64, i
 		return "", fmt.Errorf("LLM 管理器未初始化")
 	}
 	req := &llm.ChatRequest{
+		ReqCtx: ctx,
 		Messages: []llm.ContentMessage{{
 			Role: llm.RoleUser,
 			Parts: []llm.Part{

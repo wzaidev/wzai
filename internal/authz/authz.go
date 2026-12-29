@@ -109,6 +109,9 @@ type Principal struct {
 	Platform  string // 来源平台（console/qq/internal/webui）
 	UserID    string
 	SessionID string
+	// AgentID 是当前会话所属的控制面 Agent（0 = 旧单 Agent / 未绑定模式）。
+	// 按 Agent 隔离的操作员权限仅在 principal.AgentID 匹配时生效。
+	AgentID uint
 	// IsLocal 表示来自本机（控制台/本地进程），可信度最高。
 	IsLocal bool
 	// RelayedByPlugin 表示请求经插件转发（降权依据）。
@@ -176,8 +179,11 @@ type Policy struct {
 	// dynamicToolLevels 记录运行时动态登记的键（如 MCP 显式开放），
 	// 配置撤销时这类来源不应被误删。
 	dynamicToolLevels map[string]ToolLevel
-	// operatorIDs 是操作员名单（platform:user_id）。
+	// operatorIDs 是全局操作员名单（platform:user_id，旧单 Agent / 宿主配置名单）。
 	operatorIDs map[string]struct{}
+	// agentOperators 是按 Agent 隔离的操作员名单：agentID -> (platform:user_id)。
+	// A Agent 的管理员不会因此成为 B Agent 的操作员。
+	agentOperators map[uint]map[string]struct{}
 	// auditEnabled 是否记录审计日志。
 	auditEnabled bool
 	// warnedTools 记录已经告警过的「未登记工具名」，用于只告警一次（避免刷屏）。
@@ -259,6 +265,7 @@ func NewPolicy() *Policy {
 		toolLevels:         levels,
 		baselineToolLevels: baselineToolLevels,
 		operatorIDs:        map[string]struct{}{},
+		agentOperators:     map[uint]map[string]struct{}{},
 		warnedTools:        map[string]struct{}{},
 		dynamicToolLevels:  map[string]ToolLevel{},
 		auditEnabled:       true,
@@ -398,7 +405,7 @@ func (p *Policy) IsOperator(platform, userID string) bool {
 	return ok
 }
 
-// Operators 返回操作员名单副本。
+// Operators 返回全局操作员名单副本。
 func (p *Policy) Operators() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -407,6 +414,54 @@ func (p *Policy) Operators() []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// AddAgentOperator 添加仅对指定 Agent 生效的操作员（platform:user_id）。
+func (p *Policy) AddAgentOperator(agentID uint, platform, userID string) {
+	if p == nil || agentID == 0 {
+		if p != nil {
+			p.AddOperator(platform, userID)
+		}
+		return
+	}
+	key := normalizeKey(platform, userID)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.agentOperators == nil {
+		p.agentOperators = map[uint]map[string]struct{}{}
+	}
+	if p.agentOperators[agentID] == nil {
+		p.agentOperators[agentID] = map[string]struct{}{}
+	}
+	p.agentOperators[agentID][key] = struct{}{}
+}
+
+// RemoveAgentOperator 移除指定 Agent 的操作员。
+func (p *Policy) RemoveAgentOperator(agentID uint, platform, userID string) {
+	if p == nil || agentID == 0 {
+		return
+	}
+	key := normalizeKey(platform, userID)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if set := p.agentOperators[agentID]; set != nil {
+		delete(set, key)
+		if len(set) == 0 {
+			delete(p.agentOperators, agentID)
+		}
+	}
+}
+
+// IsAgentOperator 判断主体是否在该 Agent 的操作员名单。
+func (p *Policy) IsAgentOperator(agentID uint, platform, userID string) bool {
+	if p == nil || agentID == 0 {
+		return false
+	}
+	key := normalizeKey(platform, userID)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, ok := p.agentOperators[agentID][key]
+	return ok
 }
 
 // SetAuditEnabled 开关审计。
@@ -428,6 +483,10 @@ func (p *Policy) ResolveRole(principal Principal) Role {
 		return RoleAdmin
 	}
 	if p.IsOperator(principal.Platform, principal.UserID) {
+		return RoleOperator
+	}
+	// 按 Agent 隔离的操作员：只有匹配的 Agent 会话才生效。
+	if principal.AgentID != 0 && p.IsAgentOperator(principal.AgentID, principal.Platform, principal.UserID) {
 		return RoleOperator
 	}
 	role := principal.Role

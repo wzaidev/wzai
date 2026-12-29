@@ -173,6 +173,82 @@ Event field mapping notes (accepted by `dispatchEvent`):
 - `action: "bot_disconnected"` removes the bot and triggers
   `bot:disconnected`; `action: "log"` accepts `level` and `msg`.
 
+## Bundles (multiple adapters in one library)
+
+A single native library can expose multiple logical adapters that share one
+Go runtime / dynamic library (for example 19 adapters compiled into one
+`wzai-adapters.dll`). In `plugin.register` return `"kind": "bundle"` and an
+`"adapters"` array instead of a single adapter:
+
+```json
+{
+  "name": "wzai-adapters",
+  "kind": "bundle",
+  "version": "1.0.0",
+  "description": "bundled adapters",
+  "adapters": [
+    {
+      "name": "telegram",
+      "version": "1.0.0",
+      "description": "Telegram adapter",
+      "permissions": ["network", "events", "send_message", "adapter"],
+      "schema": {"instance_fields": []},
+      "license": "MIT",
+      "tags": ["im"]
+    }
+  ]
+}
+```
+
+Each adapter name must be non-empty, contain no whitespace/control characters
+or `/` `\`, and be unique within the bundle. Invalid declarations make
+`plugin.register` fail with an error (the host does not crash). Bundle adapters
+are always treated as adapters (`kind: "adapter"`); the top-level `kind` must be
+`"bundle"` (or omitted when `adapters` is present, which is normalized to
+`"bundle"`).
+
+### Dispatch protocol
+
+For any adapter-scoped host call (`plugin.setup`, `plugin.shutdown`,
+`adapter.validate/start/stop/send/api/instances/poll`, `event.dispatch`, ...)
+the host derives a logical adapter handle and invokes the bundle library's
+single `bundle.dispatch` method instead of calling the original method
+directly. Payload:
+
+```json
+{"adapter":"telegram","method":"adapter.start","payload":"{\"instances\":[]}"}
+```
+
+`payload` is the original payload as a string (empty string when there was no
+payload). The bundle implements `bundle.dispatch` by decoding the envelope and
+calling the named sub-adapter's `handleCall(method, payload)`, returning that
+sub-adapter's **raw response envelope unchanged** (`{result, host, error}`).
+The host then processes the envelope on the derived handle, so the `host` array
+runs against that adapter's own `onCall` handler and permission grants. The
+bundle's own exported `plugin_shutdown`/library-wide shutdown is only called
+when the last derived adapter handle is unloaded.
+
+### Host lifecycle and permissions
+
+- Each declared adapter gets its own `PluginInfo`, schema, declared/granted
+  permissions, host-call handler, permission-pending state and config. Granting
+  or denying one adapter's sensitive permissions does not affect siblings.
+- Bundle root handles are never registered as runtime plugins. Derived handles
+  share a reference-counted native parent: skipping a disabled/pending/shadowed
+  adapter releases only that derived handle; the underlying library is unloaded
+  (and its host slot freed) once every derived handle has been unloaded. For Go
+  c-shared libraries this remains a logical unload (no `FreeLibrary`/`dlclose`).
+- Native calls from all derived adapters of one bundle are serialized by a
+  shared lock; response envelope processing (including `host` callbacks) runs
+  after the native call returns, so callbacks cannot deadlock the lock.
+- `plugin.register` validation rejects duplicate/empty/illegal adapter names.
+- Rescans (`ReloadExternalPlugins`, e.g. after granting a pending permission)
+  reuse the already-loaded bundle library per path; already-registered adapters
+  keep their existing definitions and newly-approved adapters are derived from
+  the same shared parent.
+- Permission observations, WebUI entries and logs use the adapter name as the
+  key and the bundle library path as `path`.
+
 ## Plugin permissions
 
 A plugin declares the capabilities it wants in `plugin.register` by adding a

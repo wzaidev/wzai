@@ -88,9 +88,13 @@ type InboundMessage struct {
 	Mentioned bool
 	Images    []Image
 	Timestamp time.Time
+	// AgentID is the control-plane agent this message is routed to (0 means
+	// the legacy single-agent / no control-plane mode). Sessions are namespaced
+	// by agent id when non-zero so different agents never share state.
+	AgentID uint
 	// CanonicalUserID is the canonical wzai account key for merged IM identities
 	// (empty when unbound). Private sessions of the same canonical user share one
-	// conversation identity within the active agent.
+	// conversation identity within each agent (per-agent isolation).
 	CanonicalUserID string
 	// ModelOverride optionally overrides the model/provider/key for this message
 	// only (group-scoped model in the control plane).
@@ -128,8 +132,9 @@ type Options struct {
 	ResourceDir string
 	// DisableWebUI 为真时不启动 aperson 自带 WebUI（默认启动，端口 8010）。
 	DisableWebUI bool
-	// AgentID is the active control-plane agent bound to this runtime (0 means
-	// the legacy single-agent / no control-plane mode).
+	// AgentID is the default control-plane agent bound to this runtime (0 means
+	// the legacy single-agent / no control-plane mode). Messages carry their
+	// own InboundMessage.AgentID; sessions are isolated per agent.
 	AgentID uint
 	// Sender 是必需的出站投递实现。
 	Sender Sender
@@ -289,6 +294,20 @@ func (r *Runtime) AddOperator(platform, userID string) {
 		return
 	}
 	r.sys.AddOperator(strings.ToLower(strings.TrimSpace(platform)), strings.TrimSpace(userID))
+}
+
+// AddAgentOperator grants operator permission scoped to one control-plane
+// agent. An administrator of agent A does not become an operator on agent B.
+func (r *Runtime) AddAgentOperator(agentID uint, platform, userID string) {
+	if agentID == 0 {
+		// Legacy callers without an agent scope keep the global behavior.
+		r.AddOperator(platform, userID)
+		return
+	}
+	if !r.alive() {
+		return
+	}
+	r.sys.AddAgentOperator(agentID, strings.ToLower(strings.TrimSpace(platform)), strings.TrimSpace(userID))
 }
 
 // Notes 返回笔记服务（内部类型，仅供本模块测试/内部使用）。

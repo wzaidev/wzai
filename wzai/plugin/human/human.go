@@ -50,7 +50,9 @@ import (
 	"github.com/wzai/wzai"
 	"github.com/wzai/wzai/core"
 	"github.com/wzai/wzai/internal/accounts"
+	"github.com/wzai/wzai/internal/computer"
 	humanagent "github.com/wzai/wzai/pkg/agent"
+	servicewebui "github.com/wzai/wzai/service/webui"
 )
 
 const pluginName = "human"
@@ -364,10 +366,18 @@ func setup(ctx *wzai.Context) (func(), error) {
 		ctx.Handle("notice.group.poke", p.onPoke),
 		p.registerCommands(),
 	}
+	// WebUI /api/agents 等管理接口可查看各 Agent 的在线/路由状态。
+	if svc, ok := ctx.GetService("webui"); ok {
+		if web, ok := svc.(*servicewebui.Service); ok && web != nil {
+			web.SetAgentRuntimeStatusProvider(p.agentRuntimeStatus)
+		}
+	}
 	// 暴露给其他插件（可选）。
 	_ = ctx.AddService(pluginName, &Service{
-		Runtime:      rt,
-		DisableWebUI: cfg.DisableWebUI,
+		Runtime:       rt,
+		DisableWebUI:  cfg.DisableWebUI,
+		AgentsSummary: p.agentsStatusSummary,
+		AgentStatus:   p.agentRuntimeStatus,
 	}, false)
 
 	status := rt.Status()
@@ -437,6 +447,7 @@ func (p *plugin) onMessage(e *core.Event) {
 		return
 	}
 	msg = p.applyGroupSettings(msg, e, groupOverride, agentID)
+	sandboxTarget := groupOverrideSandboxTarget(groupOverride)
 	text := strings.TrimSpace(msg.Text)
 
 	// 是否在叫机器人（@ / 私聊 / 昵称 / 群级关键词与概率）。
@@ -461,26 +472,34 @@ func (p *plugin) onMessage(e *core.Event) {
 		if !p.gate.allowAfterDelay(userKey, groupID, text) {
 			return
 		}
-		go func(m humanagent.InboundMessage) {
+		go func(m humanagent.InboundMessage, target string) {
 			select {
 			case <-time.After(delay):
 			case <-p.done:
 				return
 			}
-			p.dispatch(m)
-		}(msg)
+			p.dispatchWithSandboxTarget(m, target)
+		}(msg, sandboxTarget)
 		return
 	}
 
-	p.dispatch(msg)
+	p.dispatchWithSandboxTarget(msg, sandboxTarget)
 }
 
-// dispatch 记录限流状态并把消息交给 agent（不阻塞事件总线）。
+// dispatch 保留旧入口（无群级沙盒覆盖），内部委托给带 target 的版本。
 func (p *plugin) dispatch(msg humanagent.InboundMessage) {
+	p.dispatchWithSandboxTarget(msg, "")
+}
+
+// dispatchWithSandboxTarget 记录限流状态并把消息交给 agent（不阻塞事件总线）。
+// 群级 sandbox_target 通过本次请求的 context 传递（不进入进程全局状态），
+// 由 app 层绑定到对应会话/运行时，不泄漏到其他会话或 goroutine。
+func (p *plugin) dispatchWithSandboxTarget(msg humanagent.InboundMessage, sandboxTarget string) {
 	userKey := msg.Adapter + ":" + msg.UserID
 	p.gate.record(userKey, msg.GroupID, strings.TrimSpace(msg.Text))
+	ctx := computer.WithGroupTarget(context.Background(), sandboxTarget)
 	go func() {
-		if err := p.rt.Inject(context.Background(), msg); err != nil {
+		if err := p.rt.Inject(ctx, msg); err != nil {
 			p.log.Warn("human 处理消息失败",
 				"err", err, "adapter", msg.Adapter, "group", msg.GroupID, "user", msg.UserID)
 		}
@@ -533,11 +552,20 @@ func (p *plugin) onPoke(e *core.Event) {
 		return
 	}
 	p.gate.record(msg.Adapter+":"+msg.UserID, groupID, msg.Text)
+	ctx := computer.WithGroupTarget(context.Background(), groupOverrideSandboxTarget(groupOverride))
 	go func() {
-		if err := p.rt.Inject(context.Background(), msg); err != nil {
+		if err := p.rt.Inject(ctx, msg); err != nil {
 			p.log.Warn("human 处理戳一戳失败", "err", err)
 		}
 	}()
+}
+
+// groupOverrideSandboxTarget 读取群级 sandbox_target 覆盖（空 = 不覆盖）。
+func groupOverrideSandboxTarget(ov *accounts.EffectiveGroupSetting) string {
+	if ov == nil {
+		return ""
+	}
+	return ov.SandboxTargetSetting()
 }
 
 // ownerSet 把 wzai owners（string/number 混排）转成字符串集合。

@@ -23,18 +23,28 @@ func SessionID(msg InboundMessage) (string, error) {
 		return "", fmt.Errorf("agent: Adapter 不能为空")
 	}
 	groupID := strings.TrimSpace(msg.GroupID)
+	scope := agentSessionScope(msg.AgentID)
 	// Merged IM identities share one private session per agent: use the
 	// canonical wzai account key for private chats instead of platform+user id.
 	if canonical := strings.TrimSpace(msg.CanonicalUserID); canonical != "" && groupID == "" {
-		return datamodel.CalculateSessionID("canonical", canonical, "", "", "")
+		return datamodel.CalculateSessionID("canonical", canonical, "", "", scope)
 	}
 	return datamodel.CalculateSessionID(
 		adapter,
 		strings.TrimSpace(msg.UserID),
 		groupID,
 		strings.TrimSpace(msg.BotID),
-		"",
+		scope,
 	)
+}
+
+// agentSessionScope namespaces session ids by control-plane agent id while
+// keeping AgentID==0 byte-for-byte compatible with legacy single-agent history.
+func agentSessionScope(agentID uint) string {
+	if agentID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("agent:%d", agentID)
 }
 
 // toSessionMessage 构造内部会话消息。
@@ -48,12 +58,13 @@ func toSessionMessage(msg InboundMessage, adapter string) (*datamodel.SessionMes
 	botID := strings.TrimSpace(msg.BotID)
 
 	canonical := strings.TrimSpace(msg.CanonicalUserID)
+	scope := agentSessionScope(msg.AgentID)
 	var sessionID string
 	var err error
 	if canonical != "" && groupID == "" {
-		sessionID, err = datamodel.CalculateSessionID("canonical", canonical, "", "", "")
+		sessionID, err = datamodel.CalculateSessionID("canonical", canonical, "", "", scope)
 	} else {
-		sessionID, err = datamodel.CalculateSessionID(adapter, userID, groupID, botID, "")
+		sessionID, err = datamodel.CalculateSessionID(adapter, userID, groupID, botID, scope)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("agent: 计算 session_id 失败: %w", err)
@@ -63,6 +74,7 @@ func toSessionMessage(msg InboundMessage, adapter string) (*datamodel.SessionMes
 		MessageID:       strings.TrimSpace(msg.MessageID),
 		Timestamp:       now,
 		ReceivedAt:      &now,
+		AgentID:         msg.AgentID,
 		Platform:        adapter,
 		SessionID:       sessionID,
 		CanonicalUserID: canonical,

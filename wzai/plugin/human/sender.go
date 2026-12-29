@@ -73,8 +73,18 @@ func (s *humanSender) findBot(target humanagent.Target) *core.Bot {
 
 // Service 暴露给其他 wzai 插件。
 type Service struct {
-	Runtime      *humanagent.Runtime
-	DisableWebUI bool
+	Runtime       *humanagent.Runtime
+	DisableWebUI  bool
+	AgentsSummary func() map[string]any
+	AgentStatus   func(agentID uint) map[string]any
+}
+
+// AgentsStatus 返回多 Agent 在线/路由状态摘要（单 Agent 也包含默认 Agent）。
+func (s *Service) AgentsStatus() map[string]any {
+	if s == nil || s.AgentsSummary == nil {
+		return nil
+	}
+	return s.AgentsSummary()
 }
 
 // Status 返回 agent 内核状态。
@@ -98,7 +108,7 @@ func (s *Service) Health() map[string]any {
 		}
 	}
 	webuiEnabled := loaded && !s.DisableWebUI
-	return map[string]any{
+	out := map[string]any{
 		"plugin":         pluginName,
 		"loaded":         loaded,
 		"running":        st.Running,
@@ -108,6 +118,10 @@ func (s *Service) Health() map[string]any {
 		"drivers":        st.Drivers,
 		"uptime_seconds": int64(st.Uptime.Seconds()),
 	}
+	if s != nil && s.AgentsSummary != nil {
+		out["agents"] = s.AgentsSummary()
+	}
+	return out
 }
 
 // Inject 允许其他插件直接注入消息。
@@ -124,6 +138,14 @@ func (s *Service) AddOperator(platform, userID string) {
 		return
 	}
 	s.Runtime.AddOperator(platform, userID)
+}
+
+// AddAgentOperator 允许其他插件登记限定到某个 Agent 的操作员。
+func (s *Service) AddAgentOperator(agentID uint, platform, userID string) {
+	if s == nil || s.Runtime == nil {
+		return
+	}
+	s.Runtime.AddAgentOperator(agentID, platform, userID)
 }
 
 // Runtime 返回底层内核（高级用法）。

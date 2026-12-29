@@ -83,13 +83,15 @@ type wiring struct {
 	sandboxMgr *computer.SandboxManager
 	// accountsSvc 是控制面服务（可 nil：非数据库/旧模式）。
 	accountsSvc *accounts.Service
-	// activeAgentID 是当前单活跃 Agent（多 Agent 并发运行时尚未支持）。
+	// activeAgentID 是默认/主 Agent（多 Agent 并发时用于旧 AgentID==0 上下文）。
 	activeAgentID uint
 	// modelOverrides / sessionCanonical 保存 per-session 群级模型覆盖与
 	// canonical 用户键，供新建 Runtime 时注入。
 	modelOverrides   sync.Map // sessionID -> llm.ModelOverride
 	sessionCanonical sync.Map // sessionID -> string
 	sessionGroupCtx  sync.Map // sessionID -> groupContextOverride
+	sandboxTargets   sync.Map // sessionID -> string (群级 sandbox_target 覆盖)
+	sessionAgents    sync.Map // sessionID -> uint (控制面 Agent 隔离)
 	// agentSvc 是**外接 Agent**（ACP）服务。
 	//
 	// ⚠️ 以前它只在 `app.go` 里被 new 出来并 Start ✓，
@@ -192,7 +194,9 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 		w.computerSvc = nil
 	}
 	// 0.1.1 SSH 沙盒目标接线（无目标时 MultiExecutor 完全回退到本地执行器）。
-	if w.computerSvc != nil && w.accountsSvc != nil && w.activeAgentID != 0 {
+	// 管理器会按 Agent 加载全部控制面 Agent 的目标表，主 Agent 仅用于
+	// AgentID==0 的兼容上下文。
+	if w.computerSvc != nil && w.accountsSvc != nil {
 		local := computer.NewLocalExecutor(w.computerSvc)
 		mgr := computer.NewSandboxManager(w.accountsSvc, w.activeAgentID, local, cfg.Computer, log)
 		baseEnabled := cfg.Computer.Enabled
@@ -318,8 +322,15 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 		if !ok {
 			return nil, fmt.Errorf("找不到会话 %s", sessionID)
 		}
+		var agentID uint
+		if v, ok := w.sessionAgents.Load(sessionID); ok {
+			if id, ok := v.(uint); ok {
+				agentID = id
+			}
+		}
 		opts := wzai.RuntimeOptions{
 			SessionID:      sessionID,
+			AgentID:        agentID,
 			Platform:       session.Platform,
 			IsGroupChat:    session.IsGroupSession(),
 			MaxContextSize: cfg.Chat.MaxContextSize,
@@ -357,6 +368,11 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 			if v, ok := gc.(groupContextOverride); ok {
 				mem := v.memoryEnabled
 				rt.SetGroupContext(v.personality, v.replyStyle, mem)
+			}
+		}
+		if st, ok := w.sandboxTargets.Load(sessionID); ok {
+			if target, ok := st.(string); ok {
+				rt.SetSandboxTarget(target)
 			}
 		}
 		// 注入 Agent 配置：planner_enabled + planner_sessions 命中时 Planner 请求走外接 ACP Planner。
@@ -492,11 +508,15 @@ func buildWiring(ctx context.Context, cfgMgr *config.Manager, gdb *gorm.DB,
 	return w, nil
 }
 
-// updateRuntimePrincipal 刷新指定会话运行时的主体身份。
-func (w *wiring) updateRuntimePrincipal(sessionID, platform, userID string, isLocal bool) {
+// updateRuntimePrincipal 刷新指定会话运行时的主体身份（含 Agent 作用域）。
+func (w *wiring) updateRuntimePrincipal(sessionID, platform, userID string, isLocal bool, agentID uint) {
 	if v, ok := w.liveRuntimes.Load(sessionID); ok {
 		if rt, ok := v.(*wzai.Runtime); ok && rt != nil {
-			rt.UpdatePrincipal(platform, userID, sessionID, isLocal)
+			if agentID == 0 {
+				rt.UpdatePrincipal(platform, userID, sessionID, isLocal)
+			} else {
+				rt.UpdatePrincipalForAgent(platform, userID, sessionID, isLocal, agentID)
+			}
 		}
 	}
 }

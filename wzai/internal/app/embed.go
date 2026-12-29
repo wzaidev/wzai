@@ -119,6 +119,21 @@ func (s *System) AddOperator(platform, userID string) {
 	w.policy.AddOperator(platform, userID)
 }
 
+// AddAgentOperator grants operator permission scoped to one control-plane
+// agent so an admin of agent A is not an operator on agent B.
+func (s *System) AddAgentOperator(agentID uint, platform, userID string) {
+	s.mu.Lock()
+	w := s.Wiring
+	s.mu.Unlock()
+	if w == nil || w.policy == nil {
+		return
+	}
+	if platform == "" || userID == "" {
+		return
+	}
+	w.policy.AddAgentOperator(agentID, platform, userID)
+}
+
 // Notes 返回笔记服务（未启用时为 nil）。
 func (s *System) Notes() *notes.Service {
 	s.mu.Lock()

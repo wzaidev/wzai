@@ -363,6 +363,11 @@ func (m *Manager) CompleteWithQuality(ctx context.Context, taskName string, req 
 	if ov, ok := ModelOverrideFrom(ctx); ok {
 		return m.completeOverride(ctx, taskName, ov, req)
 	}
+	if req != nil {
+		if ov, ok := ModelOverrideFrom(req.ReqCtx); ok {
+			return m.completeOverride(ctx, taskName, ov, req)
+		}
+	}
 	cfg := m.Config()
 	if cfg == nil {
 		return nil, config.ModelInfo{}, errNoModels

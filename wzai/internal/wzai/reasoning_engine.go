@@ -42,6 +42,9 @@ func (e *ReasoningEngine) RunCycle(ctx context.Context, pending []*message.Sessi
 	if len(pending) == 0 {
 		return nil
 	}
+	// 把会话级模型覆盖与群级沙盒目标绑定到本轮所有请求/工具执行上下文，
+	// 后续同步/异步路径都从该 ctx 捕获值，不跨会话泄漏。
+	ctx = e.runtime.requestContext(ctx)
 
 	// 回合收尾必须清掉本会话的中断位：打断是「回合级」的（对应 Hermes
 	// turn_finalizer.py 收尾时的 agent.clear_interrupt()）。

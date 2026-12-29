@@ -107,6 +107,9 @@ func (p *plugin) replyFrequencyAllowed(ov *accounts.EffectiveGroupSetting) bool 
 }
 
 // ensureOperator grants aperson operator permission to canonical admins/owners.
+// Host owners and explicit plugin operators remain global; control-plane
+// canonical admins are granted ONLY for the resolved agent so an admin of
+// agent A does not become an operator on agent B.
 func (p *plugin) ensureOperator(agentID uint, e *core.Event, userID string) {
 	if p == nil || p.rt == nil || e == nil || strings.TrimSpace(userID) == "" {
 		return
@@ -116,10 +119,10 @@ func (p *plugin) ensureOperator(agentID uint, e *core.Event, userID string) {
 		return
 	}
 	if p.control != nil && p.control.isOperator(agentID, e.Adapter, userID) {
-		p.rt.AddOperator(e.Adapter, userID)
+		p.rt.AddAgentOperator(agentID, e.Adapter, userID)
 		if u, _ := p.control.canonicalUser(e.Adapter, userID); u != nil {
 			if key := accounts.CanonicalUserKey(u); key != "" {
-				p.rt.AddOperator(e.Adapter, key)
+				p.rt.AddAgentOperator(agentID, e.Adapter, key)
 			}
 		}
 	}

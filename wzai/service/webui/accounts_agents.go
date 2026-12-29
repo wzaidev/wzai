@@ -49,6 +49,11 @@ func (s *Service) apiAgentsList(w http.ResponseWriter, r *http.Request) {
 		}
 		views = filtered
 	}
+	for i := range views {
+		if st := s.agentStatus(views[i].ID); st != nil {
+			views[i].Runtime = st
+		}
+	}
 	writeJSONReq(w, r, views)
 }
 
@@ -418,6 +423,23 @@ func (s *Service) apiAgentBotsList(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeAccountErr(w, r, err)
 		return
+	}
+	if st := s.agentStatus(id); st != nil {
+		onlineByBot := map[string]bool{}
+		if list, ok := st["bots"].([]map[string]any); ok {
+			for _, b := range list {
+				key := fmt.Sprint(b["adapter"]) + "\x00" + fmt.Sprint(b["bot_id"])
+				online, _ := b["online"].(bool)
+				onlineByBot[key] = online
+			}
+		}
+		for i := range bots {
+			key := strings.ToLower(strings.TrimSpace(bots[i].Adapter)) + "\x00" + strings.TrimSpace(bots[i].BotID)
+			bots[i].Runtime = map[string]any{
+				"online":       onlineByBot[key],
+				"agent_online": st["online"],
+			}
+		}
 	}
 	writeJSONReq(w, r, bots)
 }

@@ -25,6 +25,7 @@ import (
 	datamodel "github.com/wzai/wzai/internal/common/datamodel"
 	"github.com/wzai/wzai/internal/common/i18n"
 	"github.com/wzai/wzai/internal/common/logger"
+	"github.com/wzai/wzai/internal/computer"
 	"github.com/wzai/wzai/internal/config"
 	"github.com/wzai/wzai/internal/llm"
 	"github.com/wzai/wzai/internal/platformio"
@@ -429,6 +430,42 @@ type groupContextOverride struct {
 	memoryEnabled *bool
 }
 
+// applySessionSandboxTarget records a session-scoped group sandbox_target
+// override (empty string clears it) and updates an already live runtime.
+func (w *wiring) applySessionSandboxTarget(sessionID, target string) {
+	if w == nil || sessionID == "" {
+		return
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		w.sandboxTargets.Delete(sessionID)
+	} else {
+		w.sandboxTargets.Store(sessionID, target)
+	}
+	if v, ok := w.liveRuntimes.Load(sessionID); ok {
+		if rt, ok := v.(*wzai.Runtime); ok && rt != nil {
+			rt.SetSandboxTarget(target)
+		}
+	}
+}
+
+// inboundRequestContext attaches a group-scoped model override carried by the
+// inbound message to ctx (per-request value; never process-global).
+func inboundRequestContext(ctx context.Context, msg *datamodel.SessionMessage) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if msg == nil || msg.ModelOverride == nil {
+		return ctx
+	}
+	ov := msg.ModelOverride
+	cp := llm.ModelOverride{Provider: ov.Provider, BaseURL: ov.BaseURL, Model: ov.Model, APIKey: ov.APIKey}
+	if cp.IsZero() {
+		return ctx
+	}
+	return llm.WithModelOverride(ctx, cp)
+}
+
 // applySessionOverrides records per-session group model overrides and the
 // canonical user key (IM identity merge) before the message enters the
 // pipeline, and updates an already live runtime if present.
@@ -490,18 +527,36 @@ func (w *wiring) dispatchInbound(ctx context.Context, msg *datamodel.SessionMess
 		}
 	}
 
+	// 会话的 Agent 归属：优先消息自带，其次沿用该会话已登记的归属
+	// （触发器/内部事件等后续消息），不猜测其他 Agent。
+	if msg.AgentID != 0 {
+		w.sessionAgents.Store(msg.SessionID, msg.AgentID)
+	} else if v, ok := w.sessionAgents.Load(msg.SessionID); ok {
+		if id, ok := v.(uint); ok {
+			msg.AgentID = id
+		}
+	}
 	w.applySessionOverrides(msg)
+	// 群级 sandbox_target 由 inbound 请求 context 携带（plugin human 在派发时
+	// 按当前消息的群覆盖绑定），这里绑定到该 session 的运行时，不跨会话共享。
+	if target, marked := computer.GroupTargetFromContext(ctx); marked {
+		w.applySessionSandboxTarget(msg.SessionID, target)
+	}
+	callCtx := inboundRequestContext(ctx, msg)
+	if msg.AgentID != 0 {
+		callCtx = computer.WithAgentID(callCtx, msg.AgentID)
+	}
 	// 刷新主体身份（本地控制台消息视为本机来源，权限最高）。
 	isLocal := strings.EqualFold(msg.Platform, "console")
 	w.updateRuntimePrincipal(msg.SessionID, msg.Platform,
-		msg.MessageInfo.UserInfo.UserID, isLocal)
+		msg.MessageInfo.UserInfo.UserID, isLocal, msg.AgentID)
 
 	if w.chat != nil {
-		w.chat.MessageProcess(ctx, msg)
+		w.chat.MessageProcess(callCtx, msg)
 	}
 	w.rememberSessionRoute(msg)
 	if w.receiver != nil {
-		if err := w.receiver.ProcessMessage(ctx, msg); err != nil {
+		if err := w.receiver.ProcessMessage(callCtx, msg); err != nil {
 			w.log.Errorf("心流接收消息失败: %v", err)
 		}
 	}

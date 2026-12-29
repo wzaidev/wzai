@@ -19,6 +19,7 @@ import (
 	"github.com/maibot/maibot/internal/chat/replyer"
 	message "github.com/maibot/maibot/internal/common/datamodel"
 	"github.com/maibot/maibot/internal/common/logger"
+	"github.com/maibot/maibot/internal/computer"
 	"github.com/maibot/maibot/internal/config"
 	"github.com/maibot/maibot/internal/contracts"
 	"github.com/maibot/maibot/internal/llm"
@@ -50,7 +51,11 @@ const MaxRetainedMessageCacheSize = 200
 
 // RuntimeOptions 控制运行时创建参数。
 type RuntimeOptions struct {
-	SessionID      string
+	SessionID string
+	// AgentID is the control-plane agent owning this session (0 = legacy /
+	// single-agent mode). Used for per-agent sandbox target selection and
+	// operator permission scoping.
+	AgentID        uint
 	SessionName    string
 	IsGroupChat    bool
 	Platform       string
@@ -202,6 +207,9 @@ type Runtime struct {
 	principal   authz.Principal
 	// modelOverride 是当前会话的请求级模型覆盖（群级模型），nil 表示沿用配置。
 	modelOverride *llm.ModelOverride
+	// sandboxTarget 是当前会话的群级 sandbox_target 覆盖（空表示不覆盖，
+	// 按工具参数 > 群级覆盖 > Agent 默认 > 唯一目标 > 本地 的顺序选择）。
+	sandboxTarget string
 	// canonicalUserID 是当前会话的 canonical wzai 账号键（IM 身份合并后跨平台共享）。
 	canonicalUserID string
 	// 群级人格/风格/记忆开关（来自控制面 group_settings）。
@@ -332,6 +340,20 @@ func (rt *Runtime) ModelOverride() *llm.ModelOverride {
 	return &cp
 }
 
+// SetSandboxTarget sets or clears the per-session group sandbox_target override.
+func (rt *Runtime) SetSandboxTarget(target string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.sandboxTarget = strings.TrimSpace(target)
+}
+
+// SandboxTarget returns the current per-session group sandbox_target override.
+func (rt *Runtime) SandboxTarget() string {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	return rt.sandboxTarget
+}
+
 // SetCanonicalUserID sets the canonical wzai account key for the current
 // session (IM identity merge: cross-platform private memory ownership).
 func (rt *Runtime) SetCanonicalUserID(id string) {
@@ -372,8 +394,31 @@ func (rt *Runtime) groupMemoryDisabledForGroup() bool {
 
 // modelOverrideContext attaches the session model override (if any) to ctx.
 func (rt *Runtime) modelOverrideContext(ctx stdcontext.Context) stdcontext.Context {
+	if ctx == nil {
+		ctx = stdcontext.Background()
+	}
 	if ov := rt.ModelOverride(); ov != nil {
-		return llm.WithModelOverride(ctx, *ov)
+		ctx = llm.WithModelOverride(ctx, *ov)
+	}
+	return ctx
+}
+
+// requestContext attaches the per-session model override, agent id and group
+// sandbox target override to ctx. Values are copied from the runtime at call
+// time so background goroutines capture the override belonging to their
+// session and never read process-global mutable state.
+func (rt *Runtime) requestContext(ctx stdcontext.Context) stdcontext.Context {
+	if ctx == nil {
+		ctx = stdcontext.Background()
+	}
+	if rt.opts.AgentID != 0 {
+		ctx = computer.WithAgentID(ctx, rt.opts.AgentID)
+	}
+	if ov := rt.ModelOverride(); ov != nil {
+		ctx = llm.WithModelOverride(ctx, *ov)
+	}
+	if target := rt.SandboxTarget(); target != "" {
+		ctx = computer.WithGroupTarget(ctx, target)
 	}
 	return ctx
 }

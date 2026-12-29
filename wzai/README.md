@@ -290,6 +290,17 @@ plugin_configs:
 wzai 的 `owners` 自动映射为 agent 操作员；stdin 适配器把控制台用户
 （`self_id`）登记为 wzai 管理员，本地调试即拥有全部命令。
 
+### 多 Agent 同时在线
+
+控制面支持同一进程内多个 Agent 同时在线（每个 bot 通过 `agent_bots` 绑定到自己的 Agent）：
+
+- 路由按 `agent_bots(adapter/platform, bot_id)` 解析；未知 bot 回退 `default`/唯一 Agent，歧义或无效绑定 fail closed。
+- 会话按 `AgentID` 命名空间隔离（`session_id` 带 `agent:<id>` scope），聊天历史/记忆/笔记/触发器/群级覆盖与模型互不串；canonical 私聊在同一 Agent 内跨平台共享、跨 Agent 隔离；无 `AgentID` 的旧单 Agent 数据保持兼容。
+- 操作员权限按 Agent 隔离：A Agent 管理员不会在 B Agent 上获得操作员权限；`wzai.yaml` owners 与 `human.operators` 仍为显式全局操作员。
+- SSH 沙盒目标按 Agent 维护多套目标表与默认目标，选择顺序：工具显式 `sandbox_target/target` > 群级 `sandbox_target` > 当前 Agent 默认目标 > 该 Agent 唯一启用目标 > 本地；未知/跨 Agent 目标 fail closed。
+- Agent config 可设置默认 `personality`/`reply_style` 与 `model`（可含 `provider`/`base_url`/`api_key`），群级覆盖优先；`GET /api/agents` 等管理接口会显示 Agent/bot 在线与路由状态。
+- 边界：底层 Human Agent 内核资源（技能库、全局审批待处理列表、部分全局后台任务）仍为进程级共享；群级模型覆盖未接入外接 ACP Planner 与 MCP sampling。详见 `docs/guide/configuration.md`。
+
 ## 测试
 
 ```bash

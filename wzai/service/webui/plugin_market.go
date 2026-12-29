@@ -343,7 +343,7 @@ func validateMarketIndex(idx *PluginMarketIndex) error {
 		if p.Kind == "" {
 			p.Kind = "plugin"
 		}
-		if p.Kind != "plugin" && p.Kind != "adapter" {
+		if p.Kind != "plugin" && p.Kind != "adapter" && p.Kind != "bundle" {
 			return fmt.Errorf("plugin %s: invalid kind %q", p.ID, p.Kind)
 		}
 		if p.Permissions == nil {
@@ -388,19 +388,44 @@ func validateMarketIndex(idx *PluginMarketIndex) error {
 }
 
 var supportedMarketPlatforms = map[string]bool{
-	"windows-amd64": true,
-	"linux-amd64":   true,
-	"linux-arm64":   true,
-	"darwin-amd64":  true,
-	"darwin-arm64":  true,
+	"windows-amd64":    true,
+	"linux-amd64":      true,
+	"linux-arm64":      true,
+	"linux-musl-amd64": true,
+	"linux-musl-arm64": true,
+	"darwin-amd64":     true,
+	"darwin-arm64":     true,
 }
+
+// marketMuslDetector is overridable in tests; by default it detects musl libc
+// Linux systems (Alpine, musl-based distributions) so the market selects the
+// musl-built .so instead of the glibc one.
+var marketMuslDetector = detectMuslLibc
 
 func isSupportedMarketPlatform(platform string) bool {
 	return supportedMarketPlatforms[platform]
 }
 
+func detectMuslLibc() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if _, err := os.Stat("/etc/alpine-release"); err == nil {
+		return true
+	}
+	matches, _ := filepath.Glob("/lib/ld-musl-*.so.1")
+	if len(matches) == 0 {
+		matches, _ = filepath.Glob("/usr/lib/ld-musl-*.so.1")
+	}
+	return len(matches) > 0
+}
+
 func currentMarketPlatform() string {
-	return runtime.GOOS + "-" + runtime.GOARCH
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "linux" && marketMuslDetector != nil && marketMuslDetector() {
+		platform = "linux-musl-" + runtime.GOARCH
+	}
+	return platform
 }
 
 func platformPluginExt(platform string) string {

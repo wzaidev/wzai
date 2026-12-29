@@ -31,8 +31,12 @@ plugin_configs:
 - `human` 不可通过 `enabled: false` 关闭，也不能热禁用、卸载或重载（这些操作会返回错误）；需要纯核心模式时使用 `bin/wzai core run`。仅在显式设置 `allow_headless: true` 时才允许跳过 human 启动。
 - 宿主启动后会校验 human 服务处于运行状态，失败会直接退出并返回非 0。
 - `instance_dir: "."` 表示 Human Agent 与内嵌核心共用部署目录根：配置在 `config/`，数据在 `data/`，日志在 `logs/`。旧 bot 布局的 `instance_dir: human` 仍兼容。
-- `/api/health` 会聚合返回 `human`、`adapters`、`webui` 等运行状态。
+- `/api/health` 会聚合返回 `human`、`adapters`、`webui` 等运行状态；`human` 健康摘要中的 `agents` 字段汇报多 Agent 在线/路由/bot 在线状态。
 - 修改 human 插件配置后需重启进程生效。
+
+### 多 Agent 同时在线
+
+同一进程可同时路由多个控制面 Agent（`agent_bots` 绑定不同 bot 到不同 Agent）。会话历史/记忆/笔记/触发器通过 `session_id` 的 `agent:<id>` 命名空间隔离；群级覆盖、群级模型与沙盒目标按事件解析出的 `AgentID` 生效；操作员权限按 Agent 隔离；SSH 沙盒目标按 Agent 分别维护目标表与默认目标。无 `AgentID` 的旧单 Agent 会话哈希保持兼容。边界与配置键详见 `docs/guide/configuration.md`。
 
 聊天中的 `.human ...` 系列管理命令（状态、任务、笔记、技能、记忆、提醒、审批等）详见运行时 `.human` 帮助。
 

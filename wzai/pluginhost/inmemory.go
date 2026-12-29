@@ -23,7 +23,11 @@ func NewInMemory(imp *InMemoryPlugin) *Handle {
 	if info.Name == "" && info.Kind == "" && len(info.Permissions) == 0 {
 		info = imp.Info
 	}
-	h := &Handle{info: info, sandbox: defaultSandboxConfig()}
+	refs := 1
+	if info.Kind == KindBundle {
+		refs = 0
+	}
+	h := &Handle{info: info, sandbox: defaultSandboxConfig(), refs: refs}
 	h.setDeclaredPermissions(info.Permissions)
 	// Register a host slot just like Host.Load does, so in-memory plugins can
 	// use the same host.call bridge as native ones.

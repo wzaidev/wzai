@@ -10,9 +10,33 @@ import (
 )
 
 type targetContextKey struct{}
+type groupTargetContextKey struct{}
+type agentIDContextKey struct{}
+
+// WithAgentID attaches the control-plane agent id to ctx so MultiExecutor
+// selects targets from that agent's sandbox target table.
+func WithAgentID(ctx context.Context, agentID uint) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if agentID == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, agentIDContextKey{}, agentID)
+}
+
+// AgentIDFromContext returns the agent id carried by ctx (0 when unset).
+func AgentIDFromContext(ctx context.Context) uint {
+	if ctx == nil {
+		return 0
+	}
+	v, _ := ctx.Value(agentIDContextKey{}).(uint)
+	return v
+}
 
 // WithTarget attaches an explicit sandbox target name to ctx (from the tool
-// "target" argument).
+// "sandbox_target"/"target" argument). It always takes precedence over a
+// group-level target carried by WithGroupTarget.
 func WithTarget(ctx context.Context, target string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -33,15 +57,46 @@ func TargetFromContext(ctx context.Context) string {
 	return strings.TrimSpace(v)
 }
 
+// WithGroupTarget attaches a group-scoped sandbox target override to ctx.
+// Unlike WithTarget, an empty target is still recorded (ok=true) so callers
+// can distinguish "group has no override / override cleared" from "this
+// request did not come from a group override".
+func WithGroupTarget(ctx context.Context, target string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, groupTargetContextKey{}, strings.TrimSpace(target))
+}
+
+// GroupTargetFromContext returns the group-scoped target carried by ctx and
+// whether the context was marked with a group override (possibly empty).
+func GroupTargetFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	v, ok := ctx.Value(groupTargetContextKey{}).(string)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(v), true
+}
+
 // MultiExecutor routes sandbox operations to the local executor or one of the
 // configured SSH targets. Selection order:
-//  1. explicit target argument on ctx (tool parameter "target");
-//  2. the agent's configured default target;
-//  3. the unique target when exactly one target is enabled;
-//  4. local executor when no target is configured.
+//  1. explicit target argument on ctx (tool parameter sandbox_target/target);
+//  2. group-scoped target override on ctx (group_settings.sandbox_target);
+//  3. the agent's configured default target;
+//  4. the unique target when exactly one target is enabled;
+//  5. local executor when no target is configured.
 //
-// When several targets exist without a default, selection fails closed with a
-// clear error instead of guessing.
+// Explicit and group targets that name a missing/disabled target fail closed
+// with a clear error instead of falling back. When several targets exist
+// without a default, selection also fails closed instead of guessing.
+//
+// Targets may be registered per control-plane agent (SetAgentTargets). When
+// ctx carries WithAgentID(id>0) the table for that agent is used exclusively,
+// so targets with the same name belonging to different agents never mix. The
+// legacy table (SetTargets) remains for AgentID==0 / single-agent callers.
 type MultiExecutor struct {
 	mu           sync.RWMutex
 	local        Executor
@@ -49,6 +104,14 @@ type MultiExecutor struct {
 	defaultName  string
 	selectionErr error
 	beforePick   func()
+
+	agentTargets map[uint]*agentTargetSet
+}
+
+type agentTargetSet struct {
+	targets      map[string]Executor
+	defaultName  string
+	selectionErr error
 }
 
 // NewMultiExecutor creates a routing executor with local fallback.
@@ -67,6 +130,38 @@ func (e *MultiExecutor) SetTargets(targets map[string]Executor, defaultName stri
 	e.targets = cp
 	e.defaultName = strings.TrimSpace(defaultName)
 	e.selectionErr = selectionErr
+	e.mu.Unlock()
+}
+
+// SetAgentTargets replaces the target table for one control-plane agent.
+// An entry is stored even when targets is empty so an agent with no targets
+// never falls back to another agent's targets.
+func (e *MultiExecutor) SetAgentTargets(agentID uint, targets map[string]Executor, defaultName string, selectionErr error) {
+	if agentID == 0 {
+		e.SetTargets(targets, defaultName, selectionErr)
+		return
+	}
+	cp := make(map[string]Executor, len(targets))
+	for k, v := range targets {
+		cp[k] = v
+	}
+	e.mu.Lock()
+	if e.agentTargets == nil {
+		e.agentTargets = map[uint]*agentTargetSet{}
+	}
+	e.agentTargets[agentID] = &agentTargetSet{
+		targets: cp, defaultName: strings.TrimSpace(defaultName), selectionErr: selectionErr,
+	}
+	e.mu.Unlock()
+}
+
+// ClearAgentTargets removes the target table for a deleted agent.
+func (e *MultiExecutor) ClearAgentTargets(agentID uint) {
+	if e == nil || agentID == 0 {
+		return
+	}
+	e.mu.Lock()
+	delete(e.agentTargets, agentID)
 	e.mu.Unlock()
 }
 
@@ -112,35 +207,58 @@ func (e *MultiExecutor) pick(ctx context.Context) (Executor, error) {
 	if before != nil {
 		before()
 	}
+	agentID := AgentIDFromContext(ctx)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	targets := e.targets
+	defaultName := e.defaultName
+	selectionErr := e.selectionErr
+	if agentID != 0 {
+		// Agent-scoped selection: missing agent entry means "no targets",
+		// never another agent's targets.
+		if set := e.agentTargets[agentID]; set != nil {
+			targets = set.targets
+			defaultName = set.defaultName
+			selectionErr = set.selectionErr
+		} else {
+			targets = map[string]Executor{}
+			defaultName = ""
+			selectionErr = nil
+		}
+	}
 	name := TargetFromContext(ctx)
 	if name != "" {
-		if exec, ok := e.targets[name]; ok && exec != nil {
+		if exec, ok := targets[name]; ok && exec != nil {
 			return exec, nil
 		}
 		return nil, fmt.Errorf("沙盒目标 %q 不存在或已禁用", name)
 	}
-	if len(e.targets) == 0 {
+	if groupTarget, marked := GroupTargetFromContext(ctx); marked && groupTarget != "" {
+		if exec, ok := targets[groupTarget]; ok && exec != nil {
+			return exec, nil
+		}
+		return nil, fmt.Errorf("群级沙盒目标 %q 不存在或已禁用", groupTarget)
+	}
+	if len(targets) == 0 {
 		if e.local == nil {
 			return nil, errors.New("没有可用的沙盒执行器")
 		}
 		return e.local, nil
 	}
-	if e.defaultName != "" {
-		if exec, ok := e.targets[e.defaultName]; ok && exec != nil {
+	if defaultName != "" {
+		if exec, ok := targets[defaultName]; ok && exec != nil {
 			return exec, nil
 		}
 	}
-	if e.selectionErr != nil {
-		return nil, e.selectionErr
+	if selectionErr != nil {
+		return nil, selectionErr
 	}
-	if len(e.targets) == 1 {
-		for _, exec := range e.targets {
+	if len(targets) == 1 {
+		for _, exec := range targets {
 			return exec, nil
 		}
 	}
-	return nil, errors.New("存在多个沙盒目标，请通过工具参数 target 或 Agent 配置 sandbox_target 指定")
+	return nil, errors.New("存在多个沙盒目标，请通过工具参数 sandbox_target/target、群级 sandbox_target 或 Agent 配置 sandbox_target 指定")
 }
 
 // RunCommand delegates to the selected executor.

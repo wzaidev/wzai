@@ -2,6 +2,7 @@ package computer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,6 +86,79 @@ func TestSandboxManagerSSHTargetRunCommandReadFileAndDisableClose(t *testing.T) 
 	assert.Empty(t, mgr.Targets())
 	require.Eventually(t, func() bool { return srv.connectionCount() == 0 }, 3*time.Second, 20*time.Millisecond,
 		"disabling an SSH target must close its executor/connection")
+	require.NoError(t, mgr.Close())
+}
+
+func TestSandboxManagerMultiAgentIsolationPriorityAndDelete(t *testing.T) {
+	acc, agentA, root, cfg, localSvc := newSandboxTestEnv(t)
+	agentB, err := acc.CreateAgent(root.ID, "AgentB", "", map[string]any{"sandbox_target": "prod"})
+	require.NoError(t, err)
+	_, err = acc.UpdateAgent(agentA.ID, root, accounts.AgentPatch{Config: map[string]any{"default_sandbox": "prod"}})
+	require.NoError(t, err)
+
+	key, pub := newSSHTestKey(t, "")
+	mkTarget := func(agentID uint, name string) *fakeSSHServer {
+		rootDir := filepath.Join(t.TempDir(), fmt.Sprintf("%d-%s", agentID, name))
+		srv := newFakeSSHServer(t, rootDir, fakeSSHServerOptions{authorizedKey: pub})
+		enabled := true
+		_, cerr := acc.CreateSandbox(agentID, root, accounts.SandboxInput{
+			Name: name, Host: srv.host(), Port: srv.port(), User: srv.user, AuthType: "key",
+			PrivateKey: string(key), WorkingDir: srv.remoteRoot,
+			HostKeyFingerprint: ssh.FingerprintSHA256(srv.publicKey), Enabled: &enabled,
+		})
+		require.NoError(t, cerr)
+		return srv
+	}
+	_ = mkTarget(agentA.ID, "prod")
+	_ = mkTarget(agentB.ID, "prod")
+	_ = mkTarget(agentA.ID, "backup")
+
+	mgr := NewSandboxManager(acc, agentA.ID, NewLocalExecutor(localSvc), cfg, nil)
+	require.NoError(t, mgr.Refresh(context.Background()))
+	assert.ElementsMatch(t, []string{"prod", "backup"}, mgr.AgentTargets(agentA.ID))
+	assert.ElementsMatch(t, []string{"prod"}, mgr.AgentTargets(agentB.ID))
+	assert.Equal(t, "prod", mgr.AgentDefaultTarget(agentA.ID))
+	assert.Equal(t, "prod", mgr.AgentDefaultTarget(agentB.ID))
+
+	// Same target name "prod" resolves to each agent's own executor.
+	resA, err := mgr.Multi().RunCommand(WithAgentID(context.Background(), agentA.ID), "echo A", 2*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "A\n", resA.Stdout)
+	resB, err := mgr.Multi().RunCommand(WithAgentID(context.Background(), agentB.ID), "echo B", 2*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "B\n", resB.Stdout)
+
+	// Group target on A wins over A default; explicit target wins over group.
+	groupA := WithGroupTarget(WithAgentID(context.Background(), agentA.ID), "backup")
+	res, err := mgr.Multi().RunCommand(groupA, "echo backup", 2*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "backup\n", res.Stdout)
+	res, err = mgr.Multi().RunCommand(WithTarget(groupA, "prod"), "echo explicit", 2*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "explicit\n", res.Stdout)
+
+	// A target that only exists on A fails closed for B (never cross-agent).
+	_, err = mgr.Multi().RunCommand(WithGroupTarget(WithAgentID(context.Background(), agentB.ID), "backup"), "echo x", 2*time.Second)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "backup")
+	_, err = mgr.Multi().RunCommand(WithTarget(WithAgentID(context.Background(), agentB.ID), "backup"), "echo x", 2*time.Second)
+	require.Error(t, err)
+
+	// Legacy AgentID==0 context uses the primary agent's default table.
+	res, err = mgr.Multi().RunCommand(context.Background(), "echo primary", 2*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "primary\n", res.Stdout)
+
+	// Deleting agent B drops its table; its explicit target now fails closed.
+	require.NoError(t, acc.DeleteAgent(agentB.ID, root))
+	require.NoError(t, mgr.Refresh(context.Background()))
+	assert.Empty(t, mgr.AgentTargets(agentB.ID))
+	_, err = mgr.Multi().RunCommand(WithTarget(WithAgentID(context.Background(), agentB.ID), "prod"), "echo x", 2*time.Second)
+	require.Error(t, err)
+	// Agent A remains usable.
+	res, err = mgr.Multi().RunCommand(WithAgentID(context.Background(), agentA.ID), "echo still", 2*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "still\n", res.Stdout)
 	require.NoError(t, mgr.Close())
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -300,8 +301,11 @@ type AgentView struct {
 	OwnerUserID uint           `json:"owner_user_id"`
 	Role        string         `json:"role"`
 	Config      map[string]any `json:"config"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
+	// Runtime carries live online/routing status attached by the WebUI when a
+	// human runtime status provider is registered (nil in headless tests).
+	Runtime   map[string]any `json:"runtime,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 func (s *Service) agentView(a *db.Agent, role string, revealConfig bool) (*AgentView, error) {
@@ -806,13 +810,15 @@ func (s *Service) AcceptAgentInvite(raw string, user *db.User) (*db.AgentMember,
 
 // BotView is the API view of an agent bot binding.
 type BotView struct {
-	ID        uint           `json:"id"`
-	AgentID   uint           `json:"agent_id"`
-	Adapter   string         `json:"adapter"`
-	Platform  string         `json:"platform"`
-	BotID     string         `json:"bot_id"`
-	Config    map[string]any `json:"config"`
-	Enabled   bool           `json:"enabled"`
+	ID       uint           `json:"id"`
+	AgentID  uint           `json:"agent_id"`
+	Adapter  string         `json:"adapter"`
+	Platform string         `json:"platform"`
+	BotID    string         `json:"bot_id"`
+	Config   map[string]any `json:"config"`
+	Enabled  bool           `json:"enabled"`
+	// Runtime carries live online status attached by the WebUI when available.
+	Runtime   map[string]any `json:"runtime,omitempty"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 }
@@ -1214,6 +1220,16 @@ func validGroupSettingKeys() map[string]bool {
 	return m
 }
 
+var validSandboxTargetNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidSandboxTargetName reports whether name is a safe sandbox target name
+// (useful for both sandbox_targets rows and group-level sandbox_target
+// overrides). Empty is not a valid target name per se, but group overrides
+// treat an empty string as "no override".
+func ValidSandboxTargetName(name string) bool {
+	return validSandboxTargetNamePattern.MatchString(strings.TrimSpace(name))
+}
+
 func validateGroupSettings(in map[string]any) (map[string]any, error) {
 	allowed := validGroupSettingKeys()
 	out := make(map[string]any, len(in))
@@ -1222,7 +1238,17 @@ func validateGroupSettings(in map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("%w: group setting key %q is not allowed", ErrInvalidInput, k)
 		}
 		switch k {
-		case "personality", "reply_style", "reply_mode", "sandbox_target":
+		case "sandbox_target":
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: %s must be a string", ErrInvalidInput, k)
+			}
+			s = strings.TrimSpace(s)
+			if s != "" && !ValidSandboxTargetName(s) {
+				return nil, fmt.Errorf("%w: sandbox_target must be a safe name (1-64 chars: letters, digits, . _ -)", ErrInvalidInput)
+			}
+			v = s
+		case "personality", "reply_style", "reply_mode":
 			if _, ok := v.(string); !ok {
 				return nil, fmt.Errorf("%w: %s must be a string", ErrInvalidInput, k)
 			}
@@ -1662,6 +1688,9 @@ func (s *Service) CreateSandbox(agentID uint, actor *db.User, in SandboxInput) (
 	if in.Name == "" || in.Host == "" {
 		return nil, fmt.Errorf("%w: name and host required", ErrInvalidInput)
 	}
+	if !ValidSandboxTargetName(in.Name) {
+		return nil, fmt.Errorf("%w: name must be a safe name (1-64 chars: letters, digits, . _ -)", ErrInvalidInput)
+	}
 	if in.Port == 0 {
 		in.Port = 22
 	}
@@ -1758,6 +1787,9 @@ func (s *Service) UpdateSandbox(agentID, sandboxID uint, actor *db.User, p Sandb
 		name := strings.TrimSpace(*p.Name)
 		if name == "" {
 			return nil, fmt.Errorf("%w: name required", ErrInvalidInput)
+		}
+		if !ValidSandboxTargetName(name) {
+			return nil, fmt.Errorf("%w: name must be a safe name (1-64 chars: letters, digits, . _ -)", ErrInvalidInput)
 		}
 		if name != row.Name {
 			var dup db.SandboxTarget

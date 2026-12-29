@@ -10,6 +10,10 @@
 - **官方外置适配器仓库 `wzai-official-extras`**：移植 AstrBot 的 18 个协议适配器（Telegram、Discord、Slack、Mattermost、Misskey、KOOK、Satori、LINE、WebChat、aiocqhttp/OneBot v11、QQ 官方 WebSocket/Webhook、钉钉、飞书、企业微信、企业微信智能机器人、个人微信 OpenClaw/iLink、微信公众号）+ `gooq`，共 19 个独立 Go module，以 `go build -buildmode=c-shared` 动态库发布，提供共享 SDK、模板、索引生成脚本、CI/Release 工作流与 `index.json`（schema 1）。
 - **WebUI 插件市场 `/control/market`**：支持添加/删除/刷新插件索引源（首次初始化默认附带官方源）、浏览目录（来源/平台可用性/权限徽章/版本）、按当前平台下载并校验 SHA-256 后一键安装/更新/卸载到 `plugins_ext/`、原子写入与回滚、审计记录、权限待批准提示；提供 `/api/plugins/market/{sources,catalog,installed,install,update,uninstall}` API。
 - **外置适配器异步事件轮询协议 `adapter.poll`**：插件后台 goroutine 通过有界线程安全队列收集 `adapter.emit`（`bot_connected`/`bot_disconnected`/`event`/`log`），宿主周期轮询排空，兼容 `CGO_ENABLED=0` 宿主无回调指针的场景；串行化原生插件调用避免并发重入；完善事件字段映射（`sender.role` owner/admin/member、`card`、`group_*`、秒/毫秒时间归一化、`at`/`mentioned`/`IsToMe`、`QuoteID`、图片附件、`notice_*`/`request_*`），`bot_id` 缺失不再误用首个 bot。
+- **多 Agent 同时在线**：解除单活跃 Agent 限制，按 bot 绑定把消息并发路由到对应 Agent（歧义 fail closed）；会话/私聊 canonical 会话按 agent 命名空间隔离，操作员权限按 Agent 作用域隔离；Agent 级人格/回复风格/模型/sandbox_target 作为默认配置，群级覆盖优先；`/api/agents` 与 health 增加在线/路由状态。
+- **群级沙盒目标与辅助任务群级模型**：`group_settings.sandbox_target` 下传到工具执行 context，MultiExecutor 优先级为显式参数 > 群级 > Agent 默认 > 唯一目标 > 本地，未知目标 fail closed；压缩摘要、记忆自动化、VLM、智能审批 judge、review、子代理与学习循环等辅助 LLM 调用通过 context 捕获并复用当前群的模型覆盖，不跨群泄漏。
+- **Bundle 外置插件 ABI**：一个动态库可通过 `plugin.register` 声明 `kind: "bundle"` 与多个适配器，宿主按适配器独立注册/权限审批/schema/启停；方法经 `bundle.dispatch` 路由，共享底层库引用计数与调用串行锁；支持重扫复用父库与独立释放。
+- **Alpine/musl 插件市场支持**：市场识别 musl libc 平台（`linux-musl-amd64`/`linux-musl-arm64`）并允许 `kind: "bundle"`。
 
 
 ## [1.2.0] - 2026-12-28

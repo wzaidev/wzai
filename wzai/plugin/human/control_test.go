@@ -40,6 +40,7 @@ func TestControlPlaneGroupOverrideGateAndModel(t *testing.T) {
 		Settings: map[string]any{
 			"enabled": true, "trigger_probability": 1.0, "trigger_keywords": []string{"hello"},
 			"personality": "群人格", "reply_style": "简短", "group_memory_enabled": false,
+			"sandbox_target": "prod",
 		},
 		Model: &accounts.GroupModelInput{Provider: "gp", BaseURL: "https://gp.example/v1", Model: "gm", APIKey: "gk"},
 	})
@@ -52,6 +53,8 @@ func TestControlPlaneGroupOverrideGateAndModel(t *testing.T) {
 	assert.Equal(t, agent.ID, agentID)
 	ov := p.groupOverrideFor(agentID, e)
 	require.NotNil(t, ov)
+	assert.Equal(t, "prod", ov.SandboxTargetSetting())
+	assert.Equal(t, "prod", groupOverrideSandboxTarget(ov))
 	assert.True(t, p.groupAllowedWithOverride("g1", ov))
 
 	msg := p.applyGroupSettings(inboundFromEvent(e, p.cfg), e, ov, agentID)
@@ -140,6 +143,131 @@ func TestCanonicalPrivateSessionSharedAcrossPlatforms(t *testing.T) {
 	assert.NotEqual(t, qq, legacy)
 }
 
+func TestSessionIDAgentNamespaceIsolation(t *testing.T) {
+	mk := func(agentID uint, adapter, userID, groupID, canonical string) humanagent.InboundMessage {
+		return humanagent.InboundMessage{
+			AgentID: agentID, Adapter: adapter, BotID: "bot-1", UserID: userID,
+			GroupID: groupID, Text: "hi", CanonicalUserID: canonical,
+		}
+	}
+	// Same group under two agents -> different session IDs.
+	aGroup, err := humanagent.SessionID(mk(1, "qq", "10001", "g1", ""))
+	require.NoError(t, err)
+	bGroup, err := humanagent.SessionID(mk(2, "qq", "10001", "g1", ""))
+	require.NoError(t, err)
+	assert.NotEqual(t, aGroup, bGroup)
+	// Canonical private chat is shared across platforms within one agent but
+	// isolated per agent.
+	aQQ, err := humanagent.SessionID(mk(1, "qq", "10001", "", "wzai:7"))
+	require.NoError(t, err)
+	aDC, err := humanagent.SessionID(mk(1, "discord", "20002", "", "wzai:7"))
+	require.NoError(t, err)
+	bQQ, err := humanagent.SessionID(mk(2, "qq", "10001", "", "wzai:7"))
+	require.NoError(t, err)
+	assert.Equal(t, aQQ, aDC, "canonical private session shares across platforms within an agent")
+	assert.NotEqual(t, aQQ, bQQ, "same canonical user stays isolated across agents")
+	// AgentID==0 keeps legacy IDs (compatibility with single-agent history).
+	legacyNoAgent, err := humanagent.SessionID(mk(0, "qq", "10001", "g1", ""))
+	require.NoError(t, err)
+	assert.NotEqual(t, aGroup, legacyNoAgent)
+	legacyCanonical, err := humanagent.SessionID(mk(0, "qq", "10001", "", "wzai:7"))
+	require.NoError(t, err)
+	assert.NotEqual(t, aQQ, legacyCanonical)
+}
+
+func TestMultiAgentRoutingIsolatesOverridesModelAndSandboxTarget(t *testing.T) {
+	svc, agentA, root := newControlTestAccounts(t)
+	agentB, err := svc.CreateAgent(root.ID, "AgentB", "", map[string]any{
+		"personality": "B 默认人格", "reply_style": "B 默认风格",
+		"provider": "bp", "base_url": "https://b.example/v1", "model": "bm", "api_key": "bk",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.AddAgentBot(agentA.ID, root, "testbot", "testbot", "bot-a", nil, true)
+	require.NoError(t, err)
+	_, err = svc.AddAgentBot(agentB.ID, root, "testbot", "testbot", "bot-b", nil, true)
+	require.NoError(t, err)
+
+	// Same platform/group id under both agents gets distinct settings.
+	_, err = svc.UpsertGroupSetting(agentA.ID, "testbot", "g1", root, false, accounts.GroupSettingInput{
+		Settings: map[string]any{"personality": "A 群人格", "sandbox_target": "alpha"},
+		Model:    &accounts.GroupModelInput{Provider: "ap", BaseURL: "https://a.example/v1", Model: "am", APIKey: "ak"},
+	})
+	require.NoError(t, err)
+	_, err = svc.UpsertGroupSetting(agentB.ID, "testbot", "g1", root, false, accounts.GroupSettingInput{
+		Settings: map[string]any{"personality": "B 群人格", "sandbox_target": "beta"},
+	})
+	require.NoError(t, err)
+
+	ctrl := &controlPlane{log: slog.Default(), accounts: svc, activeAgentID: agentA.ID, warned: map[string]time.Time{}}
+	p := &plugin{control: ctrl, cfg: defaultConfig(), gate: newHumanize(humanizeConfigFromConfig(defaultConfig()))}
+
+	eA := event("u1", "group", "g1", "hello")
+	eA.Adapter = "testbot"
+	eA.BotID = "bot-a"
+	aID, ok := p.resolveEventAgent(eA)
+	require.True(t, ok)
+	assert.Equal(t, agentA.ID, aID)
+	ovA := p.groupOverrideFor(aID, eA)
+	msgA := p.applyGroupSettings(inboundFromEvent(eA, p.cfg), eA, ovA, aID)
+	require.NotNil(t, msgA.ModelOverride)
+	assert.Equal(t, agentA.ID, msgA.AgentID)
+	assert.Equal(t, "ap", msgA.ModelOverride.Provider)
+	assert.Equal(t, "A 群人格", msgA.GroupPersonality)
+	assert.Equal(t, "alpha", groupOverrideSandboxTarget(ovA))
+
+	eB := event("u1", "group", "g1", "hello")
+	eB.Adapter = "testbot"
+	eB.BotID = "bot-b"
+	bID, ok := p.resolveEventAgent(eB)
+	require.True(t, ok)
+	assert.Equal(t, agentB.ID, bID)
+	ovB := p.groupOverrideFor(bID, eB)
+	msgB := p.applyGroupSettings(inboundFromEvent(eB, p.cfg), eB, ovB, bID)
+	assert.Equal(t, agentB.ID, msgB.AgentID)
+	assert.Equal(t, "B 群人格", msgB.GroupPersonality, "B group personality must not see A override")
+	require.NotNil(t, msgB.ModelOverride)
+	assert.Equal(t, "bp", msgB.ModelOverride.Provider, "B uses its own agent default, never A group model")
+	assert.Equal(t, "bm", msgB.ModelOverride.Model)
+	assert.Equal(t, "bk", msgB.ModelOverride.APIKey)
+	assert.Equal(t, "beta", groupOverrideSandboxTarget(ovB))
+
+	// Agent-level config defaults apply when there is no group override, and
+	// group overrides win when present.
+	eB2 := event("u1", "private", "", "hi")
+	eB2.Adapter = "testbot"
+	eB2.BotID = "bot-b"
+	msgB2 := p.applyGroupSettings(inboundFromEvent(eB2, p.cfg), eB2, nil, agentB.ID)
+	require.NotNil(t, msgB2.ModelOverride)
+	assert.Equal(t, "bm", msgB2.ModelOverride.Model)
+	assert.Equal(t, "bk", msgB2.ModelOverride.APIKey)
+	assert.Equal(t, "B 默认人格", msgB2.GroupPersonality)
+	assert.Equal(t, "B 默认风格", msgB2.GroupReplyStyle)
+
+	// Session IDs for the same group differ per agent.
+	sidA, err := humanagent.SessionID(msgA)
+	require.NoError(t, err)
+	sidB, err := humanagent.SessionID(msgB)
+	require.NoError(t, err)
+	assert.NotEqual(t, sidA, sidB)
+
+	// Agent A admin is an operator/admin on A only; B must not inherit it.
+	alice, err := svc.CreateUser("alice", "pw", "viewer")
+	require.NoError(t, err)
+	_, err = svc.AddMember(agentA.ID, root, "alice", accounts.RoleAdmin)
+	require.NoError(t, err)
+	_, err = svc.BindIMIdentity(alice.ID, "testbot", "10001", "Alice")
+	require.NoError(t, err)
+	assert.True(t, ctrl.isOperator(agentA.ID, "testbot", "10001"))
+	assert.False(t, ctrl.isOperator(agentB.ID, "testbot", "10001"), "A admin must not be operator on B")
+	if e := event("10001", "group", "g1", "hi"); e != nil {
+		e.Adapter, e.BotID = "testbot", "bot-a"
+		assert.True(t, p.roleOf(e).Allows(core.RoleAdmin))
+		e.BotID = "bot-b"
+		assert.False(t, p.roleOf(e).Allows(core.RoleAdmin))
+	}
+}
+
 func TestControlPlaneBotRoutingPriorityAndAmbiguityReject(t *testing.T) {
 	svc, agent, root := newControlTestAccounts(t)
 	other, err := svc.CreateAgent(root.ID, "Other", "", nil)
@@ -155,10 +283,19 @@ func TestControlPlaneBotRoutingPriorityAndAmbiguityReject(t *testing.T) {
 	_, ok = ctrl.resolveAgent("onebot", "", "unknown")
 	assert.True(t, ok)
 
-	// Binding for another agent while single active runtime is agent -> rejected with warn.
+	// Binding for another agent is accepted in multi-agent mode.
 	_, err = svc.AddAgentBot(other.ID, root, "onebot", "qq", "bot-other", nil, true)
 	require.NoError(t, err)
-	_, ok = ctrl.resolveAgent("onebot", "", "bot-other")
-	assert.False(t, ok, "bound to non-active agent must be rejected in single-active runtime")
+	got, ok := ctrl.resolveAgent("onebot", "", "bot-other")
+	assert.True(t, ok, "any valid bound agent must be accepted in multi-agent runtime")
+	assert.Equal(t, other.ID, got)
+
+	// Ambiguous binding to two agents must fail closed.
+	_, err = svc.AddAgentBot(agent.ID, root, "onebot", "qq", "bot-ambiguous", nil, true)
+	require.NoError(t, err)
+	_, err = svc.AddAgentBot(other.ID, root, "qq", "onebot", "bot-ambiguous", nil, true)
+	require.NoError(t, err)
+	_, ok = ctrl.resolveAgent("onebot", "", "bot-ambiguous")
+	assert.False(t, ok, "ambiguous bot binding must be rejected")
 	_ = context.Background()
 }

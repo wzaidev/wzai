@@ -390,6 +390,9 @@ type SessionMessage struct {
 	MessageID          string
 	Timestamp          time.Time
 	ReceivedAt         *time.Time
+	// AgentID is the control-plane agent this message belongs to (0 means the
+	// legacy single-agent / no control-plane mode).
+	AgentID            uint
 	Platform           string
 	AccountID          *string
 	Scope              *string

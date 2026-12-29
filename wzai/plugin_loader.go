@@ -24,6 +24,57 @@ var (
 	externalPluginPaths   = map[string]map[string]string{} // canonical cwd -> plugin name -> path
 )
 
+// loadExternalPluginHandle is the native loader seam used by scan/reload. Tests
+// replace it to inject in-memory handles without a real dynamic library.
+var loadExternalPluginHandle = func(host *pluginhost.Host, path string) (*pluginhost.Handle, error) {
+	return host.Load(path)
+}
+
+// loadedBundleLibrary caches a loaded bundle root per deployment+path so a
+// rescan (ReloadExternalPlugins after permission approval) reuses the same
+// shared native library and its serialization lock instead of re-opening and
+// re-initialising it. The cache holds no reference itself; each scan retains
+// the root while deriving adapters and releases it afterwards. Closed entries
+// are discarded on the next lookup.
+type loadedBundleLibrary struct {
+	info pluginhost.PluginInfo
+	root *pluginhost.Handle
+}
+
+var (
+	loadedBundleLibrariesMu sync.Mutex
+	loadedBundleLibraries   = map[string]*loadedBundleLibrary{}
+)
+
+func bundleLibraryKey(cwd, path string) string {
+	return canonicalCWD(cwd) + "\x00" + filepath.Clean(path)
+}
+
+func lookupLoadedBundle(key string) *loadedBundleLibrary {
+	loadedBundleLibrariesMu.Lock()
+	defer loadedBundleLibrariesMu.Unlock()
+	entry := loadedBundleLibraries[key]
+	if entry != nil && entry.root != nil && entry.root.Closed() {
+		delete(loadedBundleLibraries, key)
+		return nil
+	}
+	return entry
+}
+
+func storeLoadedBundle(key string, info pluginhost.PluginInfo, root *pluginhost.Handle) {
+	loadedBundleLibrariesMu.Lock()
+	loadedBundleLibraries[key] = &loadedBundleLibrary{info: info, root: root}
+	loadedBundleLibrariesMu.Unlock()
+}
+
+func removeLoadedBundle(key string, root *pluginhost.Handle) {
+	loadedBundleLibrariesMu.Lock()
+	if e := loadedBundleLibraries[key]; e != nil && (root == nil || e.root == root) {
+		delete(loadedBundleLibraries, key)
+	}
+	loadedBundleLibrariesMu.Unlock()
+}
+
 func rememberExternalPluginPath(cwd, name, path string) {
 	if name == "" || path == "" {
 		return
@@ -100,19 +151,55 @@ func (r *Runtime) scanExternalPlugins() []Plugin {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		handle, err := host.Load(path)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: load: %v", e.Name(), err))
-			observePluginPermissions(r.cwd, e.Name(), path, "", nil,
-				PluginPermissionStatusError, "load: "+err.Error())
-			continue
+		cacheKey := bundleLibraryKey(r.cwd, path)
+		var handle *pluginhost.Handle
+		var info pluginhost.PluginInfo
+		reusedBundle := false
+		cached := lookupLoadedBundle(cacheKey)
+		if cached != nil && cached.root != nil && cached.root.Retain() {
+			// Reuse the already-loaded bundle library so we neither re-open nor
+			// re-initialise it; Rescan only derives handles for new adapters.
+			handle = cached.root
+			info = cached.info
+			reusedBundle = true
+		} else {
+			if cached != nil {
+				removeLoadedBundle(cacheKey, cached.root)
+			}
+			handle, err = loadExternalPluginHandle(host, path)
+			if err != nil {
+				failures = append(failures, fmt.Sprintf("%s: load: %v", e.Name(), err))
+				observePluginPermissions(r.cwd, e.Name(), path, "", nil,
+					PluginPermissionStatusError, "load: "+err.Error())
+				continue
+			}
+			info, err = handle.Register()
+			if err != nil {
+				failures = append(failures, fmt.Sprintf("%s: register: %v", e.Name(), err))
+				observePluginPermissions(r.cwd, e.Name(), path, "", nil,
+					PluginPermissionStatusError, "register: "+err.Error())
+				handle.Unload()
+				continue
+			}
+			if info.Kind == pluginhost.KindBundle {
+				storeLoadedBundle(cacheKey, info, handle)
+			}
 		}
-		info, err := handle.Register()
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: register: %v", e.Name(), err))
-			observePluginPermissions(r.cwd, e.Name(), path, "", nil,
-				PluginPermissionStatusError, "register: "+err.Error())
-			handle.Unload()
+		if info.Kind == pluginhost.KindBundle || handle.IsBundle() {
+			// Hold one root reference for this scan so a temporarily empty
+			// adapter set (all skipped/pending) does not unload the library
+			// before the remaining adapters are examined. Cached roots already
+			// retained above; fresh roots are retained here.
+			if !reusedBundle {
+				handle.Retain()
+			}
+			r.processBundleAdapters(info, handle, path, &failures)
+			// Drop this scan's reference; the library itself is unloaded once
+			// every derived adapter handle is gone.
+			handle.Release()
+			if handle.Closed() {
+				removeLoadedBundle(cacheKey, handle)
+			}
 			continue
 		}
 		rememberExternalPluginPath(r.cwd, info.Name, path)
@@ -186,6 +273,73 @@ func (r *Runtime) scanExternalPlugins() []Plugin {
 
 	sort.SliceStable(plugins, func(i, j int) bool { return plugins[i].Priority < plugins[j].Priority })
 	return plugins
+}
+
+// processBundleAdapters derives one independent logical handle per adapter
+// declared by a bundle library and registers each as a normal external adapter
+// definition. Skipped adapters release their derived handle (never the whole
+// library) and record their own permission observation keyed by adapter name.
+func (r *Runtime) processBundleAdapters(info pluginhost.PluginInfo, root *pluginhost.Handle, path string, failures *[]string) {
+	for _, adapter := range info.Adapters {
+		rememberExternalPluginPath(r.cwd, adapter.Name, path)
+		if _, exists := core.GetAdapterDefinition(adapter.Name); exists && isExternalAdapterRegistered(r.cwd, adapter.Name) {
+			// Already registered by a previous scan; keep the existing
+			// definition/handle and do not derive a duplicate or shut it down.
+			observePluginPermissions(r.cwd, adapter.Name, path, "adapter", adapter.Permissions, "", "")
+			continue
+		}
+		derived := root.DeriveAdapter(adapter)
+		if derived == nil {
+			if failures != nil {
+				*failures = append(*failures, fmt.Sprintf("%s: adapter %q: derive failed", filepath.Base(path), adapter.Name))
+			}
+			r.logger.Warn("bundle adapter could not be derived", "adapter", adapter.Name, "path", path)
+			observePluginPermissions(r.cwd, adapter.Name, path, "adapter", adapter.Permissions,
+				PluginPermissionStatusError, "invalid or duplicate bundle adapter")
+			continue
+		}
+		if r.externalDisabled(adapter.Name) {
+			r.logger.Info("external adapter disabled by config", "adapter", adapter.Name)
+			observePluginPermissions(r.cwd, adapter.Name, path, "adapter", adapter.Permissions,
+				PluginPermissionStatusDisabled, "disabled by config")
+			derived.Unload()
+			continue
+		}
+		if _, exists := core.GetAdapterDefinition(adapter.Name); exists {
+			if isExternalAdapterRegistered(r.cwd, adapter.Name) {
+				observePluginPermissions(r.cwd, adapter.Name, path, "adapter", adapter.Permissions, "", "")
+				derived.Unload()
+				continue
+			}
+			r.logger.Warn("external adapter shadows existing adapter name, skipped", "adapter", adapter.Name)
+			observePluginPermissions(r.cwd, adapter.Name, path, "adapter", adapter.Permissions,
+				PluginPermissionStatusError, "adapter name shadows existing adapter")
+			derived.Unload()
+			continue
+		}
+		outcome := evaluatePluginPermissions(r.cwd, adapter.Name, adapter.Permissions)
+		if outcome.StoreError != nil {
+			r.logger.Warn("adapter permission store unreadable; failing closed",
+				"adapter", adapter.Name, "err", outcome.StoreError)
+		}
+		if len(outcome.Missing) > 0 {
+			r.logger.Warn("external adapter awaiting permission approval",
+				"adapter", adapter.Name, "pending_permissions", outcome.Missing)
+			observePluginPermissions(r.cwd, adapter.Name, path, "adapter", adapter.Permissions, "",
+				"awaiting approval for: "+strings.Join(outcome.Missing, ", "))
+			derived.Unload()
+			continue
+		}
+		ainfo := pluginhost.PluginInfo{
+			Name:        adapter.Name,
+			Version:     adapter.Version,
+			Description: adapter.Description,
+			Kind:        pluginhost.KindAdapter,
+			Schema:      adapter.Schema,
+			Permissions: adapter.Permissions,
+		}
+		r.registerExternalAdapterWithPath(ainfo, derived, path)
+	}
 }
 
 // externalDisabled reports whether config explicitly disables a plugin.

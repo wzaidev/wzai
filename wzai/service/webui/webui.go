@@ -249,6 +249,9 @@ type Service struct {
 	// webBaseURL is the externally reachable WebUI base URL used to build
 	// one-time IM login/management links (defaults to http://127.0.0.1:8080).
 	webBaseURL string
+	// agentRuntimeStatus optionally supplies live per-agent online/routing
+	// status (set by the human plugin). Keyed by agent id.
+	agentRuntimeStatus func(agentID uint) map[string]any
 
 	// Plugin market runtime state. marketRoot overrides the deployment root in
 	// tests; cache is per-service and keyed by root + source URL.
@@ -337,6 +340,24 @@ func (s *Service) SetStatic(f fs.FS) {
 
 // SetConfigAPI wires the config service.
 func (s *Service) SetConfigAPI(api ConfigAPI) { s.cfgAPI = api }
+
+// SetAgentRuntimeStatusProvider registers a live per-agent status provider
+// used by /api/agents and /api/agents/{id}/bots to report online/routing state.
+func (s *Service) SetAgentRuntimeStatusProvider(fn func(agentID uint) map[string]any) {
+	s.mu.Lock()
+	s.agentRuntimeStatus = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) agentStatus(agentID uint) map[string]any {
+	s.mu.RLock()
+	fn := s.agentRuntimeStatus
+	s.mu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(agentID)
+}
 
 // Log appends to the webui log buffer (fed to /api/ws/logs).
 func (s *Service) Log(level, msg string) {

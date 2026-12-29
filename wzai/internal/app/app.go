@@ -492,7 +492,11 @@ func (s *System) ScheduleTasks(ctx context.Context) {
 	if s.Wiring != nil {
 		s.Wiring.scheduleTasks(ctx, s.periodics, cfg)
 		// 智能学习循环（表达方式 + 黑话）。
-		newLearningLoop(s.DB, s.LLM, s.Wiring.prompts, s.cfg).ScheduleLearning(ctx, s.periodics)
+		// 启动表达方式 + 黑话学习循环。
+		loop := newLearningLoop(s.DB, s.LLM, s.Wiring.prompts, s.cfg)
+		loop.accounts = s.Wiring.accountsSvc
+		loop.agentID = s.Wiring.activeAgentID
+		loop.ScheduleLearning(ctx, s.periodics)
 	}
 }
 

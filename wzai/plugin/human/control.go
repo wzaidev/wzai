@@ -2,7 +2,7 @@ package human
 
 // 本文件把多 Agent 控制面（accounts）接入 human 插件运行时：
 //   - Agent 路由：agent_bots (adapter/platform, bot_id) -> agent；无绑定回退默认/唯一 Agent；
-//     歧义拒绝并记日志（不猜）；单进程当前只支持一个活跃 core。
+//     歧义拒绝并记日志（不猜）；同一进程内多个控制面 Agent 同时在线。
 //   - 群级覆盖：按 agent_id+platform+group_id 读取 group_settings（带缓存/即时失效）。
 //   - 群级模型：解密后的模型覆盖随消息注入/清理（按 request 生效，不泄漏到其他群）。
 //   - IM 身份合并：canonical 用户身份用于权限/operator；私有会话按 canonical 键共享。
@@ -33,6 +33,58 @@ type controlPlane struct {
 
 	mu     sync.RWMutex
 	warned map[string]time.Time
+
+	routeMu sync.RWMutex
+	routes  map[uint]*agentRouteActivity
+}
+
+type agentRouteActivity struct {
+	lastSeen time.Time
+	resolved uint64
+	sources  map[string]struct{}
+}
+
+// recordRoute tracks per-agent routing activity for status/health reporting.
+func (c *controlPlane) recordRoute(agentID uint, adapter, botID, source string) {
+	if c == nil || agentID == 0 {
+		return
+	}
+	c.routeMu.Lock()
+	if c.routes == nil {
+		c.routes = map[uint]*agentRouteActivity{}
+	}
+	act := c.routes[agentID]
+	if act == nil {
+		act = &agentRouteActivity{sources: map[string]struct{}{}}
+		c.routes[agentID] = act
+	}
+	act.lastSeen = time.Now()
+	act.resolved++
+	if source != "" {
+		act.sources[source] = struct{}{}
+	}
+	c.routeMu.Unlock()
+}
+
+func (c *controlPlane) routeStats(agentID uint) (lastSeen *time.Time, resolved uint64, sources []string) {
+	if c == nil {
+		return nil, 0, nil
+	}
+	c.routeMu.RLock()
+	defer c.routeMu.RUnlock()
+	act := c.routes[agentID]
+	if act == nil {
+		return nil, 0, nil
+	}
+	if !act.lastSeen.IsZero() {
+		t := act.lastSeen
+		lastSeen = &t
+	}
+	resolved = act.resolved
+	for s := range act.sources {
+		sources = append(sources, s)
+	}
+	return lastSeen, resolved, sources
 }
 
 func newControlPlane(ctx *wzai.Context, log *slog.Logger) *controlPlane {
@@ -50,7 +102,7 @@ func newControlPlane(ctx *wzai.Context, log *slog.Logger) *controlPlane {
 	}
 	c.accounts = web.Accounts()
 	if def, err := c.accounts.EnsureDefaultAgent(); err != nil {
-		c.warnThrottled("bootstrap", "human: 默认 Agent 引导失败（多 Agent 并发运行时尚未支持）: %v", err)
+		c.warnThrottled("bootstrap", "human: 未解析到默认 Agent（多 Agent 无 default 时将按 bot 绑定路由，歧义 fail closed）: %v", err)
 	} else if def != nil {
 		c.activeAgentID = def.ID
 		c.activeAgentName = def.Name
@@ -64,6 +116,9 @@ func (c *controlPlane) warnThrottled(key, format string, args ...any) {
 	}
 	now := time.Now()
 	c.mu.Lock()
+	if c.warned == nil {
+		c.warned = map[string]time.Time{}
+	}
 	if last, ok := c.warned[key]; ok && now.Sub(last) < 10*time.Second {
 		c.mu.Unlock()
 		return
@@ -74,8 +129,10 @@ func (c *controlPlane) warnThrottled(key, format string, args ...any) {
 }
 
 // resolveAgent resolves the message bot binding to an agent.
-// ok=false means the event must be rejected (ambiguous binding or bound to a
-// different agent than the single active runtime).
+// Any valid resolved control-plane agent is accepted (multi-agent online in
+// one process). ok=false means the event must be rejected: ambiguous bot
+// binding / missing bound agent / ambiguous multi-agent setup without a
+// default are all fail-closed.
 func (c *controlPlane) resolveAgent(adapter, platform, botID string) (uint, bool) {
 	if c == nil || c.accounts == nil {
 		// Legacy/no control-plane mode: single local agent, behavior unchanged.
@@ -83,23 +140,13 @@ func (c *controlPlane) resolveAgent(adapter, platform, botID string) (uint, bool
 	}
 	a, source, err := c.accounts.ResolveAgentForBot(adapter, platform, botID)
 	if err != nil {
-		c.warnThrottled("route:"+adapter+":"+botID, "human: 拒绝路由歧义消息 adapter=%s bot=%s source=%s err=%v", adapter, botID, source, err)
+		c.warnThrottled("route:"+adapter+":"+botID, "human: 拒绝路由歧义/不可用消息 adapter=%s bot=%s source=%s err=%v", adapter, botID, source, err)
 		return 0, false
 	}
 	if a == nil {
 		return 0, true
 	}
-	active := c.activeAgentID
-	if active == 0 {
-		// No default/unique agent was established at startup (ambiguous
-		// multi-agent setup); fail closed instead of guessing.
-		c.warnThrottled("noactive", "human: 未确定活跃 Agent，拒绝消息（已绑定 agent=%d source=%s）", a.ID, source)
-		return 0, false
-	}
-	if a.ID != active {
-		c.warnThrottled("mismatch", "human: 消息绑定 agent=%d 与当前单活跃运行时 agent=%d 不一致；多 Agent 并发运行时尚未实现，拒绝该消息", a.ID, active)
-		return 0, false
-	}
+	c.recordRoute(a.ID, adapter, botID, source)
 	return a.ID, true
 }
 
@@ -186,14 +233,28 @@ func containsKeyword(text string, keywords []string) bool {
 }
 
 // applyGroupSettings enriches an inbound message with canonical identity,
-// group-scoped model override and group prompt/memory fields.
+// agent id, agent-level defaults, group-scoped model override and group
+// prompt/memory fields. Agent defaults apply first and group overrides win.
 func (p *plugin) applyGroupSettings(msg humanagent.InboundMessage, e *core.Event, ov *accounts.EffectiveGroupSetting, agentID uint) humanagent.InboundMessage {
+	msg.AgentID = agentID
 	if p.control != nil && e != nil {
 		if u, _ := p.control.canonicalUser(e.Adapter, msg.UserID); u != nil {
 			msg.CanonicalUserID = accounts.CanonicalUserKey(u)
 		}
 	}
-	_ = agentID
+	if p.control != nil && agentID != 0 {
+		if def := p.control.agentDefaults(agentID); def != nil {
+			if def.model != nil {
+				msg.ModelOverride = def.model
+			}
+			if def.personality != "" {
+				msg.GroupPersonality = def.personality
+			}
+			if def.replyStyle != "" {
+				msg.GroupReplyStyle = def.replyStyle
+			}
+		}
+	}
 	if ov == nil {
 		return msg
 	}
@@ -214,6 +275,71 @@ func (p *plugin) applyGroupSettings(msg humanagent.InboundMessage, e *core.Event
 		msg.GroupMemoryEnabled = &b
 	}
 	return msg
+}
+
+// agentDefaults is the agent-level config subset applied as per-message
+// defaults before group overrides (group settings take precedence).
+type agentDefaults struct {
+	personality string
+	replyStyle  string
+	model       *humanagent.ModelOverride
+}
+
+func (c *controlPlane) agentDefaults(agentID uint) *agentDefaults {
+	if c == nil || c.accounts == nil || agentID == 0 {
+		return nil
+	}
+	cfg := c.accounts.RuntimeAgentConfig(agentID)
+	if len(cfg) == 0 {
+		return nil
+	}
+	def := &agentDefaults{}
+	if v, ok := cfg["personality"].(string); ok {
+		def.personality = strings.TrimSpace(v)
+	} else if v, ok := cfg["persona"].(string); ok {
+		def.personality = strings.TrimSpace(v)
+	}
+	for _, key := range []string{"reply_style", "reply_mode", "style"} {
+		if v, ok := cfg[key].(string); ok && strings.TrimSpace(v) != "" {
+			def.replyStyle = strings.TrimSpace(v)
+			break
+		}
+	}
+	// Model config supports either a nested "model" object or flat keys
+	// (model/provider/base_url/api_key). Empty => use global model config.
+	model := &humanagent.ModelOverride{}
+	if nested, ok := cfg["model"].(map[string]any); ok {
+		model.Provider = firstString(nested, "provider")
+		model.BaseURL = firstString(nested, "base_url", "baseUrl", "baseURL")
+		model.Model = firstString(nested, "model", "name", "id")
+		model.APIKey = firstString(nested, "api_key", "apiKey", "key")
+	} else {
+		if v, ok := cfg["model"].(string); ok {
+			model.Model = strings.TrimSpace(v)
+		}
+		model.Provider = firstString(cfg, "provider")
+		model.BaseURL = firstString(cfg, "base_url", "baseUrl", "baseURL")
+		model.APIKey = firstString(cfg, "api_key", "apiKey")
+	}
+	if model.Provider != "" || model.BaseURL != "" || model.Model != "" || model.APIKey != "" {
+		def.model = model
+	}
+	if def.personality == "" && def.replyStyle == "" && def.model == nil {
+		return nil
+	}
+	return def
+}
+
+func firstString(m map[string]any, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // context helper avoid unused import warning if future use

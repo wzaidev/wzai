@@ -202,6 +202,10 @@ adapters:
 - 入站图片目前只上报 gooq 的 `FileID` 元数据，不直接提供下载 URL；出站图片才支持从字节/文件/URL 上传。
 - 未在真实 QQ 账号与真实签名服务上验证登录、收发消息，请先按 gooq 文档部署 signer 并用测试账号验证。
 
+### 外置插件 Bundle（多适配器合一动态库）
+
+多个外置适配器可以合并编译进同一个动态库共享 Go 运行时，`plugin.register` 返回 `"kind": "bundle"` 与 `"adapters": [{name, version, description, permissions, schema}, ...]`。宿主为每个适配器派生独立逻辑句柄（独立权限、schema、启停、路由与 `adapter.emit` 回调），所有适配器方法统一通过动态库的 `bundle.dispatch` 转发（payload 为 `{"adapter":"<name>","method":"<method>","payload":"<原 payload 字符串>"}`），子适配器直接返回原响应信封。适配器名必须非空且唯一；禁用/权限待批准/被跳过只释放该适配器的派生句柄，最后一个派生句柄卸载后才释放底层共享库（Go c-shared 仍不 `dlclose`/`FreeLibrary`）。权限审批后 `ReloadExternalPlugins` 会复用已加载的同一 bundle 动态库。协议细节见 `wzai/examples/plugins/README.md`。
+
 ## bot_config.toml（Human Agent / 核心）
 
 常用字段：
@@ -215,6 +219,26 @@ adapters:
 | `[agent] ...` | 外接 ACP Agent / 实验性外接 Planner 配置 |
 | `[security.tool_levels]` | 工具权限等级（`open` / `operator` / `admin`） |
 | `[computer]` | 电脑沙盒工具开关与 allowlist（默认关闭） |
+
+## 群级覆盖（group_settings）
+
+控制面按 `agent_id + platform + group_id` 存储群级覆盖，支持：
+
+- `sandbox_target`：可选的安全沙盒目标名（1–64 位字母/数字/`.`/`_`/`-`，空字符串表示不覆盖）。入站群消息命中该覆盖时，本次请求及工具执行 context 会携带该目标；`MultiExecutor` 选择顺序为：工具显式参数 `sandbox_target/target` > 群级 `sandbox_target` > Agent 默认 `sandbox_target` > 唯一启用目标 > 本地执行器。显式参数或群级覆盖指向不存在/已禁用的目标时 fail closed 返回明确错误，不会静默回退到本地或其他目标。
+- 群级模型（Provider / BaseURL / Model / API Key）：仅保存在内存并随该群会话的请求 context 传递，不写日志、不跨群/跨会话共享。除主对话 planner 外，同一群会话触发的辅助角色也会优先使用该覆写：上下文压缩/后台预压缩、记忆自动化聊天摘要、VLM 图片描述、智能审批 judge、复盘/自我复盘、子代理（含后台子代理）以及按群学习循环。无群级覆盖时完全沿用全局模型配置。
+- 同一 Agent 内多条会话的隔离由 `session_id` 保证；群级 `sandbox_target` 只绑定到对应 Agent 的对应会话，不会跨群或跨 Agent 复用。
+
+## 多 Agent 同时在线与隔离
+
+同一进程可同时运行多个控制面 Agent：`agent_bots` 中不同 bot 绑定到不同 Agent 时，各自消息会路由到各自 Agent，不再限制单活跃 Agent。
+
+- **路由**：按 `agent_bots (adapter/platform, bot_id)` 解析 Agent；未知 bot 回退 `default` Agent 或唯一 Agent；多 Agent 且无默认时歧义拒绝（fail closed）。bot 同时绑定多个 Agent、绑定指向不存在/不可用 Agent 等异常也拒绝，不猜测。
+- **会话与数据隔离**：入站消息携带 `AgentID`；`AgentID>0` 时 `session_id` 计算加入 `agent:<id>` 命名空间，因此聊天历史、会话记忆、笔记的会话可见域、触发器、群级覆盖/模型/sandbox 目标按 Agent 隔离；canonical IM 身份私聊在**同一 Agent 内**跨平台共享、**跨 Agent 不共享**。`AgentID==0` 保持旧单 Agent session hash 以兼容历史数据。
+- **操作员权限**：控制面 Agent 管理员/群管理员在 human 运行时中只获得**该 Agent** 的操作员权限（按 `AgentID` 作用域隔离），不会在另一个 Agent 上越权；`wzai.yaml` 的 owners 与 `human.operators` 仍是显式全局操作员。
+- **沙盒目标**：`SandboxManager` 同时管理所有控制面 Agent 的 `sandbox_targets` 与默认目标（Agent config 的 `sandbox_target` / `default_sandbox` / `default_sandbox_target`）；选择顺序为：工具显式参数 `sandbox_target/target` > 群级 `sandbox_target` > 当前请求 Agent 的默认目标 > 该 Agent 唯一启用目标 > 本地执行器。显式/群级目标在**当前 Agent** 下不存在或已禁用时 fail closed；不同 Agent 的同名目标互不混用。Agent 新增/删除/更新配置会在刷新周期（约 500ms）内生效。
+- **Agent 级默认配置**：Agent config 可提供 `personality`（或 `persona`）、`reply_style`（或 `reply_mode`/`style`）以及模型（嵌套 `model` 对象或扁平 `provider`/`base_url`/`model`/`api_key`）。入站时这些作为默认注入，群级覆盖优先于 Agent 默认；未配置时完全沿用全局配置。
+- **可观测性**：`human` 服务 `Health()` 增加 `agents` 摘要（在线数、默认 Agent、各 Agent 解析次数/bots 在线状态/路由来源）；`Status()` 保持旧字段。WebUI `GET /api/agents` 与 `GET /api/agents/{id}/bots` 增加 `runtime` 字段展示 Agent/bot 在线与路由状态。
+- **边界**：同一进程内多个 Agent 共用底层 Human Agent 内核（技能库、全局审批门与部分全局工具/后台资源仍共用）；跨 Agent 共享的全局列表/管理接口需依赖控制面角色鉴权。群级模型覆盖仍未接入外接 ACP Planner（使用其自身配置）及 MCP sampling 桥接等非群级/全局后台任务；这些路径无群级上下文时继续使用全局模型配置。`bot_config.toml` 的 `[agent]` 外接 Planner/ACP 配置仍是进程级全局配置。
 
 ## WebUI 与账号
 

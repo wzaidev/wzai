@@ -403,7 +403,11 @@ func HandleSubagent(ctx *RuntimeContext, inv Invocation) Result {
 	//
 	// ⚠️ 开关没打开时**保持同步**（默认行为不变）。
 	if ctx.BackgroundSubagent && ctx.SubAgentTasks != nil {
-		taskID, startErr := ctx.SubAgentTasks.Start("", task, granted, ctx.SubAgentRunner, ctx.SubAgentResultSink)
+		bgCtx := ctx.RunCtx
+		if bgCtx == nil {
+			bgCtx = context.Background()
+		}
+		taskID, startErr := ctx.SubAgentTasks.Start(bgCtx, "", task, granted, ctx.SubAgentRunner, ctx.SubAgentResultSink)
 		if startErr != nil {
 			return BuildFailure("subagent", fmt.Sprintf("后台子代理任务登记失败：%s", startErr.Error()), nil, nil)
 		}

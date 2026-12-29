@@ -60,6 +60,15 @@ const (
 
 	// External adapter protocol (plugin -> host)
 	MethodAdapterEmit = "adapter.emit" // payload: {action: bot_connected|bot_disconnected|event|log, ...}
+
+	// Bundle protocol (host -> bundle plugin).
+	// A bundle library exposes multiple logical adapters from one shared
+	// Go runtime / dynamic library. Every adapter-scoped call is forwarded
+	// through this single method. Payload:
+	// {"adapter":"<name>","method":"adapter.start","payload":"<original payload>"}
+	// The plugin dispatches to the named sub-adapter and returns that
+	// sub-adapter's raw response envelope unchanged ({result,host,error}).
+	MethodBundleDispatch = "bundle.dispatch"
 )
 
 // RPCRequest is a JSON-RPC-ish request envelope.

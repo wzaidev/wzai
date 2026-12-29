@@ -204,6 +204,7 @@ func (e *ReasoningEngine) StartReview(ctx context.Context, userPrompt string) (R
 	}
 
 	goal, brief := BuildReviewTask(filtered, userPrompt, audience)
+	ctx = e.runtime.requestContext(ctx)
 	conclusion, dispatched, err := runner.RunReview(ctx, goal, brief)
 	if err != nil {
 		return ReviewResult{}, err

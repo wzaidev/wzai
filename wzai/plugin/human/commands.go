@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wzai/wzai/core"
+	"github.com/wzai/wzai/internal/computer"
 	"github.com/wzai/wzai/internal/visibility"
 	humanagent "github.com/wzai/wzai/pkg/agent"
 )
@@ -193,8 +194,13 @@ func (p *plugin) cmdTask(c *core.CommandContext) {
 	_, _ = c.Reply("收到，交给子代理去办了，完成后我告诉你。", false)
 
 	event := c.Event
+	agentID, _ := p.resolveEventAgent(event)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		base := context.Background()
+		if agentID != 0 {
+			base = computer.WithAgentID(base, agentID)
+		}
+		ctx, cancel := context.WithTimeout(base, 10*time.Minute)
 		defer cancel()
 		conclusion, err := p.rt.RunTask(ctx, task)
 		if err != nil {

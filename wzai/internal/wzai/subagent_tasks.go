@@ -173,7 +173,16 @@ func (m *SubAgentTaskManager) AllocateTaskID() string {
 //
 // 对应 Python 的 SubAgentTaskManager.start。
 func (m *SubAgentTaskManager) Start(taskID, description string, grantedTools []string, runner SubAgentRunnerFunc, onFinished SubAgentFinishedCallback) *SubAgentTask {
-	ctx, cancel := context.WithCancel(context.Background())
+	return m.StartWithContext(context.Background(), taskID, description, grantedTools, runner, onFinished)
+}
+
+// StartWithContext 登记后台任务，并继承 parentCtx 的值（模型覆盖 / 群级沙盒
+// 目标）但不继承其取消信号；任务自己持有可取消的 ctx 供 Stop/CancelAll 使用。
+func (m *SubAgentTaskManager) StartWithContext(parentCtx context.Context, taskID, description string, grantedTools []string, runner SubAgentRunnerFunc, onFinished SubAgentFinishedCallback) *SubAgentTask {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
 
 	// 停滞看门狗：到阈值（闲置 450s / 工具内 1200s）⇒ 判定子代理卡住
 	// ⇒ 中止它（取消 ctx）⇒ 任务状态离开 running ⇒ **并发槽位立即释放** ✓。

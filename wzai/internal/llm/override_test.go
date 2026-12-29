@@ -94,3 +94,98 @@ func TestCompleteWithQualityPerRequestOverrideUsesGroupProviderKeyAndURL(t *test
 	assert.Equal(t, 1, groupCap.called, "default request must not leak into the group provider")
 	mu.Unlock()
 }
+
+func TestConcurrentGroupOverridesDoNotCross(t *testing.T) {
+	type hit struct {
+		mu       sync.Mutex
+		auths    []string
+		models   []string
+		requests int
+	}
+	mkServer := func(h *hit) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			model, _ := body["model"].(string)
+			h.mu.Lock()
+			h.requests++
+			h.auths = append(h.auths, r.Header.Get("Authorization"))
+			h.models = append(h.models, model)
+			h.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"resp","model":"x","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"total_tokens":1}}`))
+		}))
+	}
+	hitA, hitB, hitDefault := &hit{}, &hit{}, &hit{}
+	srvA := mkServer(hitA)
+	defer srvA.Close()
+	srvB := mkServer(hitB)
+	defer srvB.Close()
+	srvDefault := mkServer(hitDefault)
+	defer srvDefault.Close()
+
+	cfg := &config.ModelConfig{
+		APIProviders: []config.APIProvider{{
+			Name: "default-provider", BaseURL: srvDefault.URL, APIKey: "default-key",
+			ClientType: "openai", AuthType: config.AuthBearer, MaxRetry: 1, Timeout: 5,
+		}},
+		Models: []config.ModelInfo{{
+			Name: "m1", ModelType: "llm", ModelIdentifier: "base-model", APIProvider: "default-provider",
+		}},
+		ModelTaskConfig: config.ModelTaskConfig{
+			Replyer: config.TaskConfig{ModelList: []string{"m1"}, SelectionStrategy: "sequential"},
+		},
+	}
+	m := NewManager(cfg)
+	ctxA := WithModelOverride(context.Background(), ModelOverride{
+		Provider: "group-a", BaseURL: srvA.URL, Model: "model-a", APIKey: "key-a",
+	})
+	ctxB := WithModelOverride(context.Background(), ModelOverride{
+		Provider: "group-b", BaseURL: srvB.URL, Model: "model-b", APIKey: "key-b",
+	})
+
+	const rounds = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, rounds*2)
+	for i := 0; i < rounds; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _, err := m.CompleteWithQuality(ctxA, "replyer", &ChatRequest{Messages: []ContentMessage{UserText("a")}})
+			if err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_, _, err := m.CompleteWithQuality(ctxB, "replyer", &ChatRequest{Messages: []ContentMessage{UserText("b")}})
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	// No-override calls still hit the default provider.
+	for i := 0; i < 5; i++ {
+		_, _, err := m.CompleteWithQuality(context.Background(), "replyer", &ChatRequest{Messages: []ContentMessage{UserText("plain")}})
+		require.NoError(t, err)
+	}
+
+	check := func(h *hit, wantAuth, wantModel string, wantCount int) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		assert.Equal(t, wantCount, h.requests)
+		for i := range h.auths {
+			assert.Equal(t, "Bearer "+wantAuth, h.auths[i])
+			assert.Equal(t, wantModel, h.models[i])
+		}
+	}
+	check(hitA, "key-a", "model-a", rounds)
+	check(hitB, "key-b", "model-b", rounds)
+	check(hitDefault, "default-key", "base-model", 5)
+}

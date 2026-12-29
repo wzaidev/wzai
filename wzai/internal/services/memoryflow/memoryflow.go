@@ -124,6 +124,7 @@ type ChatSummaryWritebackService struct {
 }
 
 type summaryTask struct {
+	ctx         context.Context
 	sessionID   string
 	userID      string
 	groupID     string
@@ -165,8 +166,18 @@ func (s *ChatSummaryWritebackService) Start(ctx context.Context) {
 
 // Enqueue 入队一条摘要写回任务。
 func (s *ChatSummaryWritebackService) Enqueue(sessionID, userID, groupID string, messageTime time.Time) {
+	s.EnqueueWithContext(context.Background(), sessionID, userID, groupID, messageTime)
+}
+
+// EnqueueWithContext 入队并捕获发起消息的上下文值（例如群级模型覆盖）。
+// 任务在后台 worker 执行时使用 task 自带的 ctx，不用进程全局可变状态，
+// 因此并发会话/群之间不会串用覆盖。
+func (s *ChatSummaryWritebackService) EnqueueWithContext(ctx context.Context, sessionID, userID, groupID string, messageTime time.Time) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	select {
-	case s.queue <- summaryTask{sessionID: sessionID, userID: userID, groupID: groupID, messageTime: messageTime}:
+	case s.queue <- summaryTask{ctx: ctx, sessionID: sessionID, userID: userID, groupID: groupID, messageTime: messageTime}:
 	default:
 		log.Warn("聊天摘要写回队列已满，跳过本次触发")
 	}
@@ -217,7 +228,11 @@ func (s *ChatSummaryWritebackService) handleTask(ctx context.Context, task summa
 		return fmt.Errorf("会话 %s 已达摘要阈值，但未配置摘要生成器", task.sessionID)
 	}
 
-	summary, err := generator.GenerateSummary(ctx, task.sessionID, count, task.messageTime)
+	callCtx := task.ctx
+	if callCtx == nil {
+		callCtx = ctx
+	}
+	summary, err := generator.GenerateSummary(callCtx, task.sessionID, count, task.messageTime)
 	if err != nil {
 		return fmt.Errorf("生成会话 %s 摘要失败: %w", task.sessionID, err)
 	}
@@ -297,8 +312,14 @@ func (m *MemoryAutomationService) OnMessageSent(personName, fact, sessionID, per
 
 // OnIncomingMessage 在收到消息后通知记忆自动化，对应 Python 版 on_incoming_message。
 func (m *MemoryAutomationService) OnIncomingMessage(sessionID, userID, groupID string, messageTime time.Time) {
+	m.OnIncomingMessageWithContext(context.Background(), sessionID, userID, groupID, messageTime)
+}
+
+// OnIncomingMessageWithContext 携带发起消息的请求上下文（例如群级模型覆盖）
+// 入队，确保后台摘要生成使用该消息所在群的模型覆盖。
+func (m *MemoryAutomationService) OnIncomingMessageWithContext(ctx context.Context, sessionID, userID, groupID string, messageTime time.Time) {
 	if !m.started {
 		return
 	}
-	m.SummaryWriteback.Enqueue(sessionID, userID, groupID, messageTime)
+	m.SummaryWriteback.EnqueueWithContext(ctx, sessionID, userID, groupID, messageTime)
 }

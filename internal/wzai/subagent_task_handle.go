@@ -45,6 +45,7 @@ var _ tools.SubAgentTaskHandle = (*subAgentTaskHandle)(nil)
 // onFinished 是**完成回调**：任务正常跑完并给出结论时被调用一次；
 // 任务失败或被终止时**不调用**（被终止的任务不回灌结论）。
 func (h *subAgentTaskHandle) Start(
+	parentCtx context.Context,
 	taskID, description string,
 	grantedTools []string,
 	runner tools.SubAgentRunner,
@@ -99,7 +100,7 @@ func (h *subAgentTaskHandle) Start(
 		onFinished(snapshot.TaskID, conclusion)
 	})
 
-	h.mgr.Start(taskID, description, grantedTools, wrapped, callback)
+	h.mgr.StartWithContext(parentCtx, taskID, description, grantedTools, wrapped, callback)
 	return taskID, nil
 }
 

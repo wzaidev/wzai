@@ -21,6 +21,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/maibot/maibot/internal/accounts"
 	"github.com/maibot/maibot/internal/common/async"
 	"github.com/maibot/maibot/internal/common/logger"
 	"github.com/maibot/maibot/internal/config"
@@ -40,6 +41,9 @@ type learningLoop struct {
 	prompts *prompt.Manager
 	cfg     *config.Manager
 	log     *logger.Logger
+	// accounts / agentID 用于按 target 解析群级模型覆盖（可为 nil/0 = 关闭）。
+	accounts *accounts.Service
+	agentID  uint
 }
 
 // newLearningLoop 创建学习循环。
@@ -104,6 +108,7 @@ func (l *learningLoop) learningTargets(cfg *config.Config) []config.LearningItem
 
 // learnForTarget 对单个目标执行表达方式与黑话学习。
 func (l *learningLoop) learnForTarget(ctx context.Context, cfg *config.Config, target config.LearningItem) error {
+	ctx = l.groupModelContext(ctx, target)
 	messages, err := l.recentMessages(ctx, target, learnerBatchSize)
 	if err != nil {
 		return err
@@ -126,6 +131,37 @@ func (l *learningLoop) learnForTarget(ctx context.Context, cfg *config.Config, t
 		l.log.Warnf("黑话学习失败: %v", err)
 	}
 	return nil
+}
+
+// groupModelContext 为群学习目标附加群级模型覆盖 context；无覆盖/非群/无
+// 控制面时原样返回 ctx，行为与旧版一致。只作用于当前 target 的本地 ctx。
+func (l *learningLoop) groupModelContext(ctx context.Context, target config.LearningItem) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if l == nil || l.accounts == nil || l.agentID == 0 {
+		return ctx
+	}
+	if !strings.EqualFold(strings.TrimSpace(target.Type), "group") {
+		return ctx
+	}
+	platform := strings.TrimSpace(target.Platform)
+	groupID := strings.TrimSpace(target.ItemID)
+	if platform == "" || groupID == "" {
+		return ctx
+	}
+	eff, err := l.accounts.EffectiveGroupSetting(l.agentID, platform, groupID)
+	if err != nil || eff == nil || eff.Model == nil {
+		return ctx
+	}
+	ov := llm.ModelOverride{
+		Provider: eff.Model.Provider, BaseURL: eff.Model.BaseURL,
+		Model: eff.Model.Model, APIKey: eff.Model.APIKey,
+	}
+	if ov.IsZero() {
+		return ctx
+	}
+	return llm.WithModelOverride(ctx, ov)
 }
 
 // recentMessages 拉取目标会话最近消息（含会话内机器人自身消息，用于排除）。

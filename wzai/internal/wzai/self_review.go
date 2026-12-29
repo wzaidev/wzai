@@ -113,13 +113,15 @@ func (e *ReasoningEngine) selfReviewAfterTurn(ctx context.Context) {
 	e.runtime.mu.Unlock()
 
 	// 异步执行：复盘在独立子代理上下文里跑，不阻塞主会话。
+	// 捕获当前会话的模型覆盖与群级沙盒目标，后台 goroutine 不读取全局状态。
+	runCtx := e.runtime.requestContext(context.Background())
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				e.runtime.log.Warnf("%s 自我复盘异常: %v", e.runtime.LogPrefix(), r)
 			}
 		}()
-		summary, err := runner.RunSelfReview(context.Background(), transcript)
+		summary, err := runner.RunSelfReview(runCtx, transcript)
 		if err != nil {
 			e.runtime.log.Debugf("%s 自我复盘未产出: %v", e.runtime.LogPrefix(), err)
 			return

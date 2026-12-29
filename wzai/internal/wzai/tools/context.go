@@ -312,7 +312,7 @@ type SubAgentTaskHandle interface {
 	// Start 登记一个后台任务并立即返回（不阻塞调用方）。
 	//
 	// 返回值是任务 id；runner 在后台跑完后由 onFinished 回调通知。
-	Start(taskID, description string, grantedTools []string, runner SubAgentRunner, onFinished func(taskID, conclusion string)) (string, error)
+	Start(ctx context.Context, taskID, description string, grantedTools []string, runner SubAgentRunner, onFinished func(taskID, conclusion string)) (string, error)
 	// Get 按 id 取任务快照。
 	Get(taskID string) (SubAgentTaskInfo, bool)
 	// List 返回全部任务快照（按启动顺序）。

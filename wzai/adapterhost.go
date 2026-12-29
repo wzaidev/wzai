@@ -121,8 +121,12 @@ func (c *pluginCaller) callWithin(method string, payload []byte, wait time.Durat
 
 // registerExternalAdapter wraps a dll Handle as a core.AdapterDefinition.
 func (r *Runtime) registerExternalAdapter(info pluginhost.PluginInfo, handle *pluginhost.Handle) {
+	r.registerExternalAdapterWithPath(info, handle, "")
+}
+
+func (r *Runtime) registerExternalAdapterWithPath(info pluginhost.PluginInfo, handle *pluginhost.Handle, path string) {
 	outcome := r.applyPermissionsToHandle(info, handle)
-	observePluginPermissions(r.cwd, info.Name, "", "adapter", info.Permissions, "", "")
+	observePluginPermissions(r.cwd, info.Name, path, "adapter", info.Permissions, "", "")
 	if outcome.StoreError != nil && r.logger != nil {
 		r.logger.Warn("plugin permission store unreadable; failing closed",
 			"adapter", info.Name, "err", outcome.StoreError)
@@ -174,6 +178,12 @@ func (r *Runtime) registerExternalAdapter(info pluginhost.PluginInfo, handle *pl
 	}
 	core.RegisterAdapter(def)
 	markExternalAdapterRegistered(r.cwd, info.Name)
+	if r != nil && handle != nil {
+		// Release the handle when the runtime stops so bundle parent reference
+		// counts reach zero once every derived adapter is unloaded. Unload is
+		// idempotent, so explicit cleanup elsewhere stays safe.
+		r.addStopHook(func() { handle.Unload() })
+	}
 	if r.logger != nil && len(outcome.Missing) == 0 {
 		r.logger.Info("external adapter registered", "adapter", info.Name, "version", info.Version)
 	}
@@ -216,7 +226,11 @@ func (a *externalAdapter) Start(actx *core.AdapterContext) error {
 	}
 	if a.owner != nil {
 		outcome := a.owner.applyPermissionsToHandle(a.info, a.handle)
-		observePluginPermissions(a.owner.cwd, a.name, "", "adapter", a.info.Permissions, "", "")
+		path := ""
+		if a.handle != nil {
+			path = a.handle.Path()
+		}
+		observePluginPermissions(a.owner.cwd, a.name, path, "adapter", a.info.Permissions, "", "")
 		if outcome.StoreError != nil {
 			a.logger.Warn("plugin permission store unreadable; failing closed",
 				"adapter", a.name, "err", outcome.StoreError)

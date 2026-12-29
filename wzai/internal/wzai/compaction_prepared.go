@@ -112,6 +112,13 @@ func (c *PreparedCompactor) MaybeStartTryPrepare(
 	}
 	c.running = true
 	runCtx, cancel := context.WithTimeout(context.Background(), PrecompactionTimeout)
+	// Preserve caller context values (notably the group-scoped model override)
+	// across the detached background timeout context.
+	if ctx != nil {
+		if ov, ok := llm.ModelOverrideFrom(ctx); ok {
+			runCtx = llm.WithModelOverride(runCtx, *ov)
+		}
+	}
 	c.cancel = cancel
 	c.mu.Unlock()
 

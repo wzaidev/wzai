@@ -39,6 +39,8 @@ func (rt *Runtime) executeBuiltinTool(ctx context.Context, name string, args map
 
 // runBuiltinTool 是 executeBuiltinTool 的原始实现（不做输出截断）。
 func (rt *Runtime) runBuiltinTool(ctx context.Context, name string, args map[string]any) string {
+	// 把会话级模型覆盖与群级沙盒目标绑定到本次工具执行上下文。
+	ctx = rt.requestContext(ctx)
 	// 0. ⚠️ **回合级打断的安全点 ①**：执行任何工具之前先查一次 ✓ ——
 	// 已被打断 ⇒ **立刻停** ⇒ 不再执行任何工具 ✓（模型已经叫停，就不该再动副作用 ✓）。
 	// ⚠️ **清位不在这里** ✓ —— 清位由回合收尾负责 ✓（多个工具调用会连续查 ✓ ⇒
@@ -262,6 +264,7 @@ func (rt *Runtime) SetAuthzPolicy(policy *authz.Policy) {
 	rt.authzPolicy = policy
 	rt.principal = authz.Principal{
 		Role: authz.RoleUser, Platform: rt.opts.Platform, SessionID: rt.opts.SessionID,
+		AgentID: rt.opts.AgentID,
 	}
 }
 
@@ -339,6 +342,12 @@ func (rt *Runtime) CurrentPrincipal() authz.Principal {
 // 身份取自消息发送者——工具调用的权限随"谁在说话"变化，
 // 这是防止低权限用户借会话执行高权限操作的关键。
 func (rt *Runtime) UpdatePrincipal(platform, userID, sessionID string, isLocal bool) {
+	rt.UpdatePrincipalForAgent(platform, userID, sessionID, isLocal, rt.opts.AgentID)
+}
+
+// UpdatePrincipalForAgent refreshes the speaker identity including the
+// control-plane agent scope (operator permissions are agent-scoped).
+func (rt *Runtime) UpdatePrincipalForAgent(platform, userID, sessionID string, isLocal bool, agentID uint) {
 	rt.principalMu.Lock()
 	defer rt.principalMu.Unlock()
 	rt.principal = authz.Principal{
@@ -346,6 +355,7 @@ func (rt *Runtime) UpdatePrincipal(platform, userID, sessionID string, isLocal b
 		Platform:  platform,
 		UserID:    userID,
 		SessionID: sessionID,
+		AgentID:   agentID,
 		IsLocal:   isLocal,
 	}
 }

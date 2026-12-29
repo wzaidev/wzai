@@ -124,6 +124,65 @@ func (s *Service) ResolveAgentForBot(adapter, platform, botID string) (*db.Agent
 	}
 }
 
+// AgentIDs returns all control-plane agent ids ordered ascending.
+func (s *Service) AgentIDs() ([]uint, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	var ids []uint
+	if err := s.db.Model(&db.Agent{}).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// RuntimeAgentConfig returns the agent's config map with sensitive values
+// decrypted for in-process runtime use (never serialize/log the result).
+func (s *Service) RuntimeAgentConfig(agentID uint) map[string]any {
+	if s == nil || s.db == nil || agentID == 0 {
+		return nil
+	}
+	var a db.Agent
+	if err := s.db.First(&a, agentID).Error; err != nil {
+		return nil
+	}
+	cfg := decodeJSONMap(a.Config)
+	if len(cfg) == 0 {
+		return cfg
+	}
+	dec, err := s.decryptSensitive(cfg)
+	if err != nil {
+		return nil
+	}
+	out, _ := dec.(map[string]any)
+	return out
+}
+
+// RuntimeAgentBots returns all bot bindings for an agent (including disabled)
+// for runtime online/routing status reporting.
+func (s *Service) RuntimeAgentBots(agentID uint) ([]db.AgentBot, error) {
+	if s == nil || s.db == nil || agentID == 0 {
+		return nil, nil
+	}
+	var rows []db.AgentBot
+	if err := s.db.Where("agent_id = ?", agentID).Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// RuntimeAgents returns all agents ordered by id for status reporting.
+func (s *Service) RuntimeAgents() ([]db.Agent, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	var rows []db.Agent
+	if err := s.db.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 // AgentDefaultSandboxTarget returns the configured default SSH sandbox target
 // name for an agent (agent.Config sandbox_target / default_sandbox).
 func (s *Service) AgentDefaultSandboxTarget(agentID uint) string {
@@ -246,6 +305,18 @@ type groupSettingCacheEntry struct {
 }
 
 // Settings helpers ---------------------------------------------------------
+
+// SandboxTargetSetting returns the group-scoped sandbox_target override
+// (empty string means "no override").
+func (e *EffectiveGroupSetting) SandboxTargetSetting() string {
+	if e == nil {
+		return ""
+	}
+	if v, ok := e.Settings["sandbox_target"].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
 
 // StringSetting returns a string value from effective settings.
 func (e *EffectiveGroupSetting) StringSetting(keys ...string) (string, bool) {

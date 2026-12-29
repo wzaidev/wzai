@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -175,6 +176,59 @@ func TestCanonicalIMIdentitySharesPermissionsAcrossPlatforms(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, r)
 	assert.Empty(t, role)
+}
+
+func TestGroupSettingSandboxTargetValidationAndEffective(t *testing.T) {
+	svc := newTestService(t)
+	root, err := svc.RootUser()
+	require.NoError(t, err)
+	agent, err := svc.CreateAgent(root.ID, "A", "", nil)
+	require.NoError(t, err)
+
+	// Invalid names are rejected (unsafe / path-like / whitespace / too long).
+	for _, bad := range []string{"../etc", "a/b", "bad name", "-lead", "a\tb", strings.Repeat("a", 65)} {
+		_, err = svc.UpsertGroupSetting(agent.ID, "qq", "g1", root, false, GroupSettingInput{
+			Settings: map[string]any{"sandbox_target": bad},
+		})
+		require.ErrorIs(t, err, ErrInvalidInput, "sandbox_target=%q", bad)
+	}
+	// Non-string is rejected too.
+	_, err = svc.UpsertGroupSetting(agent.ID, "qq", "g1", root, false, GroupSettingInput{
+		Settings: map[string]any{"sandbox_target": 123},
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	// Safe name is trimmed/persisted and effective setting returns it.
+	v, err := svc.UpsertGroupSetting(agent.ID, "qq", "g1", root, false, GroupSettingInput{
+		Settings: map[string]any{"sandbox_target": "  prod-1.alpha_2  "},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "prod-1.alpha_2", v.Settings["sandbox_target"])
+	eff, err := svc.EffectiveGroupSetting(agent.ID, "qq", "g1")
+	require.NoError(t, err)
+	assert.Equal(t, "prod-1.alpha_2", eff.SandboxTargetSetting())
+
+	// Group scope: same group id under another platform/agent is isolated.
+	_, err = svc.UpsertGroupSetting(agent.ID, "qq", "g2", root, false, GroupSettingInput{
+		Settings: map[string]any{"sandbox_target": "beta"},
+	})
+	require.NoError(t, err)
+	effG2, err := svc.EffectiveGroupSetting(agent.ID, "qq", "g2")
+	require.NoError(t, err)
+	assert.Equal(t, "beta", effG2.SandboxTargetSetting())
+	effOtherPlatform, err := svc.EffectiveGroupSetting(agent.ID, "discord", "g2")
+	require.ErrorIs(t, err, ErrNotFound)
+	assert.Nil(t, effOtherPlatform)
+
+	// Empty string is allowed and clears the override.
+	v, err = svc.UpsertGroupSetting(agent.ID, "qq", "g1", root, false, GroupSettingInput{
+		Settings: map[string]any{"sandbox_target": "   "},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "", v.Settings["sandbox_target"])
+	eff, err = svc.EffectiveGroupSetting(agent.ID, "qq", "g1")
+	require.NoError(t, err)
+	assert.Equal(t, "", eff.SandboxTargetSetting())
 }
 
 func TestRuntimeSandboxTargetsDecryptAndFilterDisabled(t *testing.T) {

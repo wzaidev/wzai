@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/wzai/wzai/pluginabi"
 )
@@ -23,13 +24,37 @@ func IsPluginFile(name string) bool {
 	return false
 }
 
+// Plugin kinds accepted in plugin.register.
+const (
+	KindPlugin  = "plugin"
+	KindAdapter = "adapter"
+	// KindBundle is a single native library that hosts multiple logical
+	// adapters sharing one runtime. The host registers each adapter listed in
+	// PluginInfo.Adapters independently.
+	KindBundle = "bundle"
+)
+
+// BundleAdapterInfo describes one logical adapter exposed by a KindBundle
+// library. Every adapter gets its own logical Handle, permissions, schema and
+// lifecycle while sharing the underlying native library.
+type BundleAdapterInfo struct {
+	Name        string          `json:"name"`
+	Version     string          `json:"version,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Permissions []string        `json:"permissions,omitempty"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
+	License     string          `json:"license,omitempty"`
+	Tags        []string        `json:"tags,omitempty"`
+}
+
 // PluginInfo is what a plugin declares at register time.
 type PluginInfo struct {
 	Name        string   `json:"name"`
 	Version     string   `json:"version"`
 	Description string   `json:"description"`
 	Events      []string `json:"events"` // route patterns it wants (informational)
-	// Kind is "adapter" for external protocol adapters (empty = regular plugin).
+	// Kind is "adapter" for external protocol adapters, "bundle" for a
+	// multi-adapter library, or empty for a regular plugin.
 	Kind string `json:"kind,omitempty"`
 	// Schema is the adapter config schema (json object) when Kind == "adapter".
 	Schema json.RawMessage `json:"schema,omitempty"`
@@ -38,6 +63,37 @@ type PluginInfo struct {
 	// available, sensitive capabilities (terminal/network/filesystem) are
 	// denied by default until explicitly granted by wzai.
 	Permissions []string `json:"permissions,omitempty"`
+	// Adapters lists the logical adapters exposed when Kind == "bundle".
+	Adapters []BundleAdapterInfo `json:"adapters,omitempty"`
+}
+
+// validateBundleAdapters checks that every bundle adapter has a legal, unique
+// name. Invalid declarations are rejected at register time rather than
+// producing half-registered adapters or crashing later.
+func validateBundleAdapters(adapters []BundleAdapterInfo) error {
+	if len(adapters) == 0 {
+		return fmt.Errorf("bundle declares no adapters")
+	}
+	seen := make(map[string]bool, len(adapters))
+	for i := range adapters {
+		a := &adapters[i]
+		if a.Name == "" {
+			return fmt.Errorf("bundle adapter #%d has empty name", i)
+		}
+		if strings.TrimSpace(a.Name) != a.Name {
+			return fmt.Errorf("bundle adapter name %q has surrounding whitespace", a.Name)
+		}
+		for _, r := range a.Name {
+			if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
+				return fmt.Errorf("bundle adapter name %q contains illegal character %q", a.Name, r)
+			}
+		}
+		if seen[a.Name] {
+			return fmt.Errorf("duplicate bundle adapter name %q", a.Name)
+		}
+		seen[a.Name] = true
+	}
+	return nil
 }
 
 // HostCallHandler serves plugin -> host requests.
@@ -67,6 +123,18 @@ type Handle struct {
 	// shutdownOnce / unloadOnce make plugin.shutdown and Unload exactly-once.
 	shutdownOnce sync.Once
 	unloadOnce   sync.Once
+
+	// Bundle support. A bundle root owns the native library and shares it
+	// with derived logical adapter handles. parent is non-nil only on derived
+	// handles. nativeMu serializes every native call entering the shared
+	// library (bundle adapters must never enter it concurrently).
+	nativeMu      sync.Mutex
+	parent        *Handle
+	adapterName   string  // derived handle: adapter name inside the bundle
+	activeDerived *Handle // root: adapter whose native call is in flight
+	refs          int     // root: root ownership + live derived handles
+	derived       map[string]*Handle
+	physOnce      sync.Once
 }
 
 // Host manages all loaded external plugins.
@@ -115,7 +183,7 @@ func (h *Host) Load(path string) (*Handle, error) {
 	if err != nil {
 		return nil, err
 	}
-	handle := &Handle{path: path, lib: lib, logger: h.logger, sandbox: defaultSandboxConfig()}
+	handle := &Handle{path: path, lib: lib, logger: h.logger, sandbox: defaultSandboxConfig(), refs: 1}
 
 	// The host API we hand to the plugin. Function pointers can't cross
 	// the C boundary directly from Go without cgo callbacks, so we use a
@@ -219,15 +287,194 @@ func (x *Handle) Register() (PluginInfo, error) {
 		return info, fmt.Errorf("plugin.register: bad response %q: %w", res, err)
 	}
 	if info.Name == "" {
-		return info, fmt.Errorf("plugin.register: empty name")
+		return PluginInfo{}, fmt.Errorf("plugin.register: empty name")
+	}
+	if info.Kind == "" && len(info.Adapters) > 0 {
+		info.Kind = KindBundle
+	}
+	switch info.Kind {
+	case KindBundle:
+		if err := validateBundleAdapters(info.Adapters); err != nil {
+			return PluginInfo{}, fmt.Errorf("plugin.register: %w", err)
+		}
+	default:
+		if len(info.Adapters) > 0 {
+			return PluginInfo{}, fmt.Errorf("plugin.register: adapters are only valid for kind=%q", KindBundle)
+		}
 	}
 	x.mu.Lock()
 	x.info = info
+	if info.Kind == KindBundle {
+		// A bundle root is kept alive by its derived adapter handles, not by
+		// its own registration; once the last derived handle unloads it is
+		// physically unloaded.
+		x.refs = 0
+	} else if x.refs <= 0 {
+		// Tolerate directly constructed handles in tests; real loads already
+		// start with refs=1.
+		x.refs = 1
+	}
 	if len(info.Permissions) > 0 {
 		x.declaredPerms = permissionSet(info.Permissions)
 	}
 	x.mu.Unlock()
 	return info, nil
+}
+
+// IsBundle reports whether this handle registered a multi-adapter bundle.
+func (x *Handle) IsBundle() bool {
+	if x == nil {
+		return false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.info.Kind == KindBundle
+}
+
+// BundleAdapters returns a copy of the logical adapters declared by a bundle.
+func (x *Handle) BundleAdapters() []BundleAdapterInfo {
+	if x == nil {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.info.Kind != KindBundle || len(x.info.Adapters) == 0 {
+		return nil
+	}
+	out := make([]BundleAdapterInfo, len(x.info.Adapters))
+	for i, a := range x.info.Adapters {
+		cp := a
+		cp.Permissions = append([]string(nil), a.Permissions...)
+		if a.Schema != nil {
+			cp.Schema = append(json.RawMessage(nil), a.Schema...)
+		}
+		cp.Tags = append([]string(nil), a.Tags...)
+		out[i] = cp
+	}
+	return out
+}
+
+// Path returns the library path this handle was loaded from (empty for
+// in-memory handles). Derived bundle handles share their parent's path.
+func (x *Handle) Path() string {
+	if x == nil {
+		return ""
+	}
+	return x.path
+}
+
+// DeriveAdapter creates an independent logical Handle for one adapter
+// declared by a bundle root. The derived handle has its own info, permissions,
+// host-call handler and Shutdown/Unload lifecycle, while calls are routed
+// through bundle.dispatch on the shared parent library. It returns nil when
+// the root is not a live bundle, the adapter is not declared, or an active
+// derived handle for the same adapter already exists.
+func (x *Handle) DeriveAdapter(a BundleAdapterInfo) *Handle {
+	if x == nil || x.parent != nil {
+		return nil
+	}
+	if err := validateBundleAdapters([]BundleAdapterInfo{a}); err != nil {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.info.Kind != KindBundle || x.closed.Load() {
+		return nil
+	}
+	declared := false
+	for _, ai := range x.info.Adapters {
+		if ai.Name == a.Name {
+			declared = true
+			// Use the declared permissions/schema when the caller passed the
+			// minimal binding; otherwise trust the declaration from register.
+			if len(a.Permissions) == 0 && len(ai.Permissions) > 0 {
+				a.Permissions = ai.Permissions
+			}
+			if len(a.Schema) == 0 && len(ai.Schema) > 0 {
+				a.Schema = ai.Schema
+			}
+			if a.Version == "" {
+				a.Version = ai.Version
+			}
+			if a.Description == "" {
+				a.Description = ai.Description
+			}
+			break
+		}
+	}
+	if !declared {
+		return nil
+	}
+	if x.derived == nil {
+		x.derived = map[string]*Handle{}
+	}
+	if x.derived[a.Name] != nil {
+		return nil
+	}
+	if x.refs < 0 {
+		x.refs = 0
+	}
+	x.refs++
+	info := PluginInfo{
+		Name:        a.Name,
+		Version:     a.Version,
+		Description: a.Description,
+		Kind:        KindAdapter,
+		Schema:      append(json.RawMessage(nil), a.Schema...),
+		Permissions: append([]string(nil), a.Permissions...),
+	}
+	d := &Handle{
+		path:          x.path,
+		info:          info,
+		logger:        x.logger,
+		parent:        x,
+		adapterName:   a.Name,
+		hostSlot:      x.hostSlot,
+		sandbox:       defaultSandboxConfig(),
+		declaredPerms: permissionSet(a.Permissions),
+	}
+	x.derived[a.Name] = d
+	return d
+}
+
+// Retain acquires an additional reference to a bundle root so callers (for
+// example a rescan cache) can keep the parent alive while deriving adapters.
+// It reports false for derived handles and closed roots. The matching release
+// is Release.
+func (x *Handle) Retain() bool {
+	if x == nil || x.parent != nil {
+		return false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.closed.Load() {
+		return false
+	}
+	if x.refs < 0 {
+		x.refs = 0
+	}
+	x.refs++
+	return true
+}
+
+// Release drops one reference acquired by Retain (or holds the root's initial
+// reference). When the last reference goes away the underlying library is
+// unloaded exactly once.
+func (x *Handle) Release() {
+	if x == nil || x.parent != nil {
+		return
+	}
+	x.mu.Lock()
+	if x.refs <= 0 {
+		x.mu.Unlock()
+		return
+	}
+	x.refs--
+	left := x.refs
+	x.mu.Unlock()
+	if left <= 0 {
+		x.physicalUnload()
+	}
 }
 
 // Setup passes per-plugin config to the plugin.
@@ -286,7 +533,9 @@ func (x *Handle) Closed() bool {
 	return x.closed.Load()
 }
 
-// Unload shuts down and frees the library.
+// Unload shuts down and frees the library (or, for a bundle-derived adapter
+// handle, shuts down only that adapter and drops its reference to the shared
+// parent library).
 func (x *Handle) Unload() {
 	if x == nil {
 		return
@@ -294,6 +543,63 @@ func (x *Handle) Unload() {
 	// unloadOnce makes Unload idempotent, including concurrent callers:
 	// the second caller blocks until the first finishes and then returns.
 	x.unloadOnce.Do(func() {
+		if x.parent != nil {
+			// Derived logical adapter: deliver plugin.shutdown through
+			// bundle.dispatch for this adapter only, then release the parent
+			// reference. Never touch the library-wide shutdown here.
+			x.Shutdown()
+			x.closed.Store(true)
+			x.parent.releaseDerived(x)
+			return
+		}
+		// Root handle: release the root ownership reference. For a normal
+		// plugin this immediately unloads the library. A bundle root is kept
+		// alive solely by derived handles: Unload is a no-op while any derived
+		// handle remains and physically unloads when the reference count is 0.
+		x.mu.Lock()
+		bundleRoot := x.info.Kind == KindBundle
+		if bundleRoot {
+			left := x.refs
+			x.mu.Unlock()
+			if left <= 0 {
+				x.physicalUnload()
+			}
+			return
+		}
+		if x.refs <= 0 {
+			x.refs = 1
+		}
+		x.refs--
+		left := x.refs
+		x.mu.Unlock()
+		if left <= 0 {
+			x.physicalUnload()
+		}
+	})
+}
+
+// releaseDerived detaches a derived handle from the bundle root and drops its
+// reference; the last reference triggers the parent's physical unload.
+func (x *Handle) releaseDerived(d *Handle) {
+	x.mu.Lock()
+	if d != nil && x.derived[d.adapterName] == d {
+		delete(x.derived, d.adapterName)
+	}
+	if x.refs > 0 {
+		x.refs--
+	}
+	left := x.refs
+	x.mu.Unlock()
+	if left <= 0 {
+		x.physicalUnload()
+	}
+}
+
+// physicalUnload performs the once-only real shutdown of the root library:
+// deliver root plugin.shutdown, mark closed, release the native library and
+// host slot.
+func (x *Handle) physicalUnload() {
+	x.physOnce.Do(func() {
 		// Deliver plugin.shutdown while the handle is still open, then mark it
 		// closed. Shutdown is itself once-only, so a caller that already called
 		// Shutdown before Unload does not deliver it twice.
@@ -301,6 +607,7 @@ func (x *Handle) Unload() {
 		x.closed.Store(true)
 		x.mu.Lock()
 		lib := x.lib
+		x.activeDerived = nil
 		x.mu.Unlock()
 		if lib != nil {
 			// lib.close 对 Go c-shared 插件**不会**调用 FreeLibrary，
@@ -343,12 +650,44 @@ func (x *Handle) invokePlugin(method, payload string) (res string, err error) {
 	if x.closed.Load() {
 		return "", fmt.Errorf("plugin closed")
 	}
+	if x.parent != nil && x.parent.closed.Load() {
+		return "", fmt.Errorf("plugin closed")
+	}
 	if method == pluginabi.MethodHostCall {
 		// Plugin -> host fallback channel. Intercept before touching the
 		// plugin's own call entry so no plugin-specific call is needed.
 		return pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
 			return x.dispatchHostCall(payload)
 		})
+	}
+	if x.parent != nil {
+		// Bundle-derived logical adapter: every method is forwarded through
+		// the shared library's bundle.dispatch entry. The sub-adapter returns
+		// its normal response envelope, which the caller processes on this
+		// derived handle (so its host calls and permissions apply).
+		req, err := json.Marshal(struct {
+			Adapter string `json:"adapter"`
+			Method  string `json:"method"`
+			Payload string `json:"payload"`
+		}{Adapter: x.adapterName, Method: method, Payload: payload})
+		if err != nil {
+			return "", fmt.Errorf("bundle.dispatch encode: %w", err)
+		}
+		return x.parent.invokeNative(pluginabi.MethodBundleDispatch, string(req), x, x)
+	}
+	return x.invokeNative(method, payload, x, nil)
+}
+
+// invokeNative executes one raw call against the root native library. It
+// serializes all native entries with nativeMu (shared by bundle adapters) and
+// records the active derived adapter for synchronous host.call routing. The
+// lock is released before response-envelope processing.
+func (x *Handle) invokeNative(method, payload string, requester, active *Handle) (res string, err error) {
+	if requester == nil {
+		requester = x
+	}
+	if x.closed.Load() {
+		return "", fmt.Errorf("plugin closed")
 	}
 	x.mu.Lock()
 	api := x.api
@@ -372,8 +711,26 @@ func (x *Handle) invokePlugin(method, payload string) (res string, err error) {
 	}
 	x.mu.Unlock()
 
+	x.nativeMu.Lock()
+	defer x.nativeMu.Unlock()
+	if active != nil {
+		x.mu.Lock()
+		x.activeDerived = active
+		x.mu.Unlock()
+		defer func() {
+			x.mu.Lock()
+			if x.activeDerived == active {
+				x.activeDerived = nil
+			}
+			x.mu.Unlock()
+		}()
+	}
+
 	// 插件调用边界：任何 panic 都被吞掉并转成错误，绝不让它掀翻宿主。
-	return pluginBoundary(x.pluginName(), method, x.logger, func() (string, error) {
+	return pluginBoundary(requester.pluginName(), method, requester.logger, func() (string, error) {
+		if x.closed.Load() {
+			return "", fmt.Errorf("plugin closed")
+		}
 		switch {
 		case fn != nil:
 			// 进程内插件实现（InMemoryPlugin 等）。
@@ -381,7 +738,7 @@ func (x *Handle) invokePlugin(method, payload string) (res string, err error) {
 		case lib == nil:
 			// 句柄从未成功装载（lib 为空）：必须给出明确错误，
 			// 而不是让 nil 解引用把宿主带崩。
-			return "", fmt.Errorf("plugin %s has no native library loaded", x.pluginName())
+			return "", fmt.Errorf("plugin %s has no native library loaded", requester.pluginName())
 		default:
 			return lib.callPlugin(api, method, payload)
 		}
@@ -461,9 +818,9 @@ func (x *Handle) dispatchHostCall(payload string) (string, error) {
 		return "", fmt.Errorf("host.call: missing method")
 	}
 	hostSlotsMu.Lock()
-	target := hostSlots[reqPayload.Slot]
+	registered := hostSlots[reqPayload.Slot]
 	hostSlotsMu.Unlock()
-	if target == nil {
+	if registered == nil {
 		return "", fmt.Errorf("host.call: invalid slot %d", reqPayload.Slot)
 	}
 	// The host.call fallback must not allow one plugin to address another
@@ -471,6 +828,9 @@ func (x *Handle) dispatchHostCall(payload string) (string, error) {
 	if x.hostSlot == 0 || reqPayload.Slot != x.hostSlot {
 		return "", fmt.Errorf("host.call: invalid slot %d", reqPayload.Slot)
 	}
+	// Bundle-derived handles share the root's slot but enforce their own
+	// permissions and host-call handler, so route to the calling handle.
+	target := x
 	req := pluginabi.RPCRequest{
 		ID:      reqPayload.ID,
 		Method:  reqPayload.Method,
@@ -561,6 +921,15 @@ func hostCall(slot uint64, method, payload string) (out string) {
 	hostSlotsMu.Unlock()
 	if x == nil {
 		return ""
+	}
+	// Synchronous C trampoline calls arrive with the shared bundle root slot
+	// while a derived adapter's native call is in flight; route them to that
+	// adapter so its permissions and host-call handler apply.
+	x.mu.Lock()
+	active := x.activeDerived
+	x.mu.Unlock()
+	if active != nil {
+		x = active
 	}
 	var req pluginabi.RPCRequest
 	if err := json.Unmarshal([]byte(payload), &req); err != nil {
