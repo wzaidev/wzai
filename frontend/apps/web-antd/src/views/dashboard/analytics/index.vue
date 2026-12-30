@@ -123,7 +123,7 @@ onMounted(async () => {
         <div class="flex flex-col gap-2">
           <a class="cursor-pointer text-blue-500" @click="router.push('/system/overview')">运行概览</a>
           <a class="cursor-pointer text-blue-500" @click="router.push('/system/plugins')">插件管理</a>
-          <a class="cursor-pointer text-blue-500" @click="router.push('/system/ai')">AI 服务</a>
+          <a class="cursor-pointer text-blue-500" @click="router.push('/control/models')">模型与供应商</a>
           <a class="cursor-pointer text-blue-500" @click="router.push('/system/logs')">日志</a>
         </div>
       </AnalysisChartCard>

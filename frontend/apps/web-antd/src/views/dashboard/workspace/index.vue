@@ -98,11 +98,11 @@ onMounted(async () => {
 
     todoItems.value = [
       {
-        title: '配置 AI provider',
-        content: '在 AI 服务里添加一个 OpenAI 兼容 provider 并绑定 main 角色',
+        title: '配置模型供应商',
+        content: '在「模型与供应商」里选择预设、粘贴 API Key、测试并绑定角色，保存即热生效',
         completed: safePlugins.some((p) => p.name === 'chat'),
         date: '',
-        url: '/system/ai',
+        url: '/control/models',
       },
       {
         title: '启用外部插件',

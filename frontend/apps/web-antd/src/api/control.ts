@@ -990,3 +990,199 @@ export async function uninstallPluginMarketPluginApi(id: string) {
     { id },
   );
 }
+
+// ---------------------------------------------------------------------------
+// model providers / models / task bindings (model_config.toml)
+// ---------------------------------------------------------------------------
+
+export interface ModelProvider {
+  name: string;
+  base_url: string;
+  client_type: string;
+  auth_type: string;
+  auth_header_name: string;
+  auth_header_prefix: string;
+  auth_query_name: string;
+  organization: string;
+  project: string;
+  model_list_endpoint: string;
+  reasoning_parse_mode: string;
+  tool_argument_parse_mode: string;
+  default_headers: Record<string, string>;
+  default_query: Record<string, string>;
+  max_retry: number;
+  timeout: number;
+  retry_interval: number;
+  key_cooldown: number;
+  retry_max_interval: number;
+  stream_idle_timeout: number;
+  force_stream_mode: boolean;
+  prompt_caching: boolean;
+  anthropic_cache: boolean;
+  has_api_key?: boolean;
+  key_count?: number;
+  key_masks?: string[];
+  model_count?: number;
+}
+
+export interface ModelInfo {
+  name: string;
+  model_type: string;
+  model_identifier: string;
+  api_provider: string;
+  price_in: number;
+  cache_price_in: number;
+  price_out: number;
+  price_periods: Array<{
+    start_time: string;
+    end_time: string;
+    price_in: number;
+    price_out: number;
+    cache_price_in: number;
+  }>;
+  temperature: number | null;
+  send_temperature: boolean;
+  max_tokens: number | null;
+  context_length: number;
+  force_stream_mode: boolean;
+  visual: boolean;
+  extra_params: Record<string, any>;
+}
+
+export interface ModelTaskConfig {
+  model_list: string[];
+  max_tokens: number;
+  temperature: number;
+  selection_strategy: string;
+  hard_timeout: number;
+  first_token_timeout: number;
+}
+
+export interface ModelConfigView {
+  path: string;
+  providers: ModelProvider[];
+  models: ModelInfo[];
+  tasks: Record<string, ModelTaskConfig>;
+  stats?: Record<string, any>;
+  reload_error?: string;
+}
+
+export interface ModelProviderPreset {
+  id: string;
+  label: string;
+  description: string;
+  provider_name: string;
+  base_url: string;
+  client_type: string;
+  auth_type: string;
+  auth_header_name: string;
+  auth_header_prefix: string;
+  auth_query_name?: string;
+  requires_key: boolean;
+  prompt_caching: boolean;
+  anthropic_cache: boolean;
+  suggested_models: string[];
+  default_model: string;
+  tags: string[];
+  model_list_endpoint?: string;
+}
+
+export interface ModelProviderTestResult {
+  ok: boolean;
+  provider: ModelProvider;
+  models: string[];
+  count: number;
+  latency_ms: number;
+}
+
+export interface ModelProviderTestInput {
+  provider: Partial<ModelProvider>;
+  api_key?: string;
+  api_keys?: string[];
+  clear_api_keys?: boolean;
+}
+
+export interface ModelProviderUpsertInput {
+  provider: Partial<ModelProvider>;
+  api_key?: string;
+  api_keys?: string[];
+  clear_api_keys?: boolean;
+  models?: Array<Record<string, any>>;
+  bind_tasks?: Record<string, string[]>;
+  bind_primary_model?: string;
+}
+
+export interface ModelUpsertInput {
+  name?: string;
+  model_identifier: string;
+  model_type?: string;
+  api_provider: string;
+  price_in?: number;
+  cache_price_in?: number;
+  price_out?: number;
+  temperature?: number | null;
+  send_temperature?: boolean;
+  max_tokens?: number | null;
+  context_length?: number;
+  force_stream_mode?: boolean;
+  visual?: boolean;
+  extra_params?: Record<string, any>;
+}
+
+export interface ModelTaskUpdateInput {
+  model_list?: string[];
+  max_tokens?: number;
+  temperature?: number;
+  selection_strategy?: string;
+  hard_timeout?: number;
+  first_token_timeout?: number;
+}
+
+export async function getModelConfigApi() {
+  return requestClient.get<ModelConfigView>('/model/config');
+}
+
+export async function getModelPresetsApi() {
+  return requestClient.get<ModelProviderPreset[]>('/model/presets');
+}
+
+export async function testModelProviderApi(data: ModelProviderTestInput) {
+  return requestClient.post<ModelProviderTestResult>(
+    '/model/providers/test',
+    data,
+  );
+}
+
+export async function upsertModelProviderApi(data: ModelProviderUpsertInput) {
+  return requestClient.post<ModelConfigView>('/model/providers', data);
+}
+
+export async function deleteModelProviderApi(name: string) {
+  return requestClient.delete<ModelConfigView>(
+    `/model/providers/${encodeURIComponent(name)}`,
+  );
+}
+
+export async function upsertModelApi(data: ModelUpsertInput) {
+  return requestClient.post<ModelConfigView>('/model/models', data);
+}
+
+export async function deleteModelApi(name: string) {
+  return requestClient.delete<ModelConfigView>(
+    `/model/models/${encodeURIComponent(name)}`,
+  );
+}
+
+export async function updateModelTaskApi(
+  task: string,
+  data: ModelTaskUpdateInput,
+) {
+  return requestClient.put<ModelConfigView>(
+    `/model/tasks/${encodeURIComponent(task)}`,
+    data,
+  );
+}
+
+export async function reloadModelConfigApi() {
+  return requestClient.post<ModelConfigView>('/model/reload');
+}

@@ -38,7 +38,7 @@ wzai start
 - npm 安装版：首次 `init`/`start` 按需从 GitHub Releases 下载对应版本的 `bin/wzai` 到 `~/.wzai/runtime/`；
 - 源码仓库：首次启动会自动执行 `go build` 编译 `wzai/cmd/wzai` 到 `bin/wzai(.exe)`（约数秒，需要 Go 1.26+）；
 - 默认启动 wzai Bot + Human Agent：wzai 框架 WebUI 默认 `http://127.0.0.1:8080`，Human Agent WebUI 默认 `http://127.0.0.1:8010`；
-- 使用 `init` 中填写的 root 用户名与密码登录 wzai WebUI 后台，配置模型服务商 / API Key / 模型、消息接入方式与适配器、Agent 等；
+- 使用 `init` 中填写的 root 用户名与密码登录 wzai WebUI 后台，在 **模型与供应商**（`/control/models`）通过向导选择预设 → 粘贴 API Key → 测试并拉取模型 → 选择模型 → 绑定角色 → 保存即热生效；再配置消息接入方式与适配器、Agent 等；
 - 若显式使用 `--adapter stdin` 预置了控制台接入，可直接在终端输入消息回车与 Bot 对话，`Ctrl+C` 退出；
 - 若显式使用 `--adapter onebot11-ws|onebot11-reverse`，按提示在 NapCat / Lagrange 中配置对应 WS 地址与端口；默认 `adapters: {}` 时在后台添加适配器。
 
@@ -78,7 +78,9 @@ wzai config validate
 
 ## 5. 修改配置
 
-- 查看并编辑模型配置：
+- **推荐：WebUI「模型与供应商」**（`/control/models`）：点击「添加供应商」，从预设（DeepSeek / OpenAI / Anthropic / Gemini / OpenRouter / SiliconFlow / Ollama / Moonshot / 智谱 / 通义 / Groq / Mistral / xAI / 自定义）中选择或手动填写，粘贴一个或多个 API Key（每行一个），点击「测试并获取模型」拉取模型列表，勾选模型并绑定 `planner / replyer / utils / fast_model` 等角色，保存后原子写入 `model_config.toml` 并立即热重载。密钥只写不读，页面仅显示掩码和数量；也可在同一页面管理模型列表、12 个任务角色绑定，或点击「重新加载配置」。
+
+- 或用 CLI 编辑模型配置：
 
   ```bash
   wzai config edit

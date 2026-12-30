@@ -48,6 +48,20 @@ export function buildControlMenu(
     },
   ];
 
+  if (
+    isRoot ||
+    hasPerm('ai') ||
+    hasPerm('config') ||
+    hasPerm('admin')
+  ) {
+    children.push({
+      name: 'ControlModels',
+      path: '/control/models',
+      component: '/control/models/index',
+      meta: { icon: 'lucide:sparkles', title: '模型与供应商' },
+    });
+  }
+
   if (canSeeAudit) {
     children.push({
       name: 'ControlAudit',

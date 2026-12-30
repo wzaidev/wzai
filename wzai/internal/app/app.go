@@ -425,6 +425,21 @@ func (s *System) Initialize(ctx context.Context) error {
 	return nil
 }
 
+// ReloadModelConfig 重新读取 model_config.toml 并热重载 LLM 管理器。
+func (s *System) ReloadModelConfig() error {
+	if s == nil || s.cfg == nil {
+		return errors.New("配置管理器未就绪")
+	}
+	modelCfg, err := s.cfg.ReloadModelConfig()
+	if err != nil {
+		return err
+	}
+	if s.LLM != nil && modelCfg != nil {
+		s.LLM.Reload(modelCfg)
+	}
+	return nil
+}
+
 // runStartupMaintenance 执行启动早期的数据库维护，测试可注入。
 func (s *System) runStartupMaintenance(ctx context.Context) error {
 	runner := s.startupMaintenance

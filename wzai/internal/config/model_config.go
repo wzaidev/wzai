@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/wzai/wzai/internal/paths"
 )
 
 // AuthType 是 OpenAI 兼容接口的鉴权方式。
@@ -359,6 +362,76 @@ func (c *ModelConfig) Validate() error {
 			}
 		}
 	}
+	return nil
+}
+
+// LoadModelConfigFile 读取指定路径的模型配置；文件缺失时写入默认模板。
+//
+// 该函数供 WebUI 等控制面直接读写部署目录中的 model_config.toml，
+// 与 Manager.Load 使用的解析/校验规则保持一致。
+func LoadModelConfigFile(path string) (*ModelConfig, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("模型配置路径不能为空")
+	}
+	return loadModelConfig(path)
+}
+
+// NormalizeModelConfig 补齐模型配置缺省值并执行完整校验。
+func NormalizeModelConfig(cfg *ModelConfig) error {
+	if cfg == nil {
+		return errors.New("模型配置为空")
+	}
+	applyModelDefaults(cfg)
+	return cfg.Validate()
+}
+
+// SaveModelConfigAt 将模型配置原子写入指定路径（临时文件 + fsync + rename，权限 0600）。
+//
+// 写入前不修改 cfg；调用方需要补默认值/校验时先调用 NormalizeModelConfig。
+func SaveModelConfigAt(path string, cfg *ModelConfig) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("模型配置路径不能为空")
+	}
+	if cfg == nil {
+		return errors.New("模型配置为空")
+	}
+	data, err := toml.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("序列化模型配置失败: %w", err)
+	}
+	dir := filepath.Dir(path)
+	if err := paths.EnsureDir(dir); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".model_config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建模型配置临时文件失败: %w", err)
+	}
+	tmpName := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	// Windows 上 chmod 基本是 no-op；忽略错误，POSIX 下确保临时文件为 0600。
+	_ = f.Chmod(0o600)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("写入模型配置临时文件失败: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("同步模型配置临时文件失败: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("关闭模型配置临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("替换模型配置文件失败: %w", err)
+	}
+	cleanup = false
+	_ = os.Chmod(path, 0o600)
 	return nil
 }
 

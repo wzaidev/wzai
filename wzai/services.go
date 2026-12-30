@@ -344,6 +344,16 @@ func (r *Runtime) webuiBridge() *servicewebui.RuntimeBridge {
 		ReloadExternalPlugins: func() error {
 			return r.ReloadExternalPlugins()
 		},
+		ReloadModelConfig: func() error {
+			svc, ok := r.GetService(HumanPluginName)
+			if !ok || svc == nil {
+				return nil
+			}
+			if reloader, ok := svc.(interface{ ReloadModelConfig() error }); ok {
+				return reloader.ReloadModelConfig()
+			}
+			return nil
+		},
 		CWD: func() string {
 			return r.cwd
 		},

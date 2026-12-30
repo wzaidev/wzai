@@ -44,7 +44,34 @@ dsn = "postgres://user:pass@host:5432/wzai?sslmode=disable"
 
 ## 模型配置（model_config.toml）
 
-向导不再询问模型；默认生成一份可加载的占位配置（统一部署位于 `<部署目录>/config/model_config.toml`），DeepSeek + `api_key = "your-api-key"`，启动后登录 WebUI 后台或编辑文件填写即可。若显式传入兼容参数 `--provider/--api-key/--model/--base-url` 则按对应预设生成：
+向导不再询问模型；默认生成一份可加载的占位配置（统一部署位于 `<部署目录>/config/model_config.toml`，旧 bot 布局兼容 `<部署目录>/human/config/model_config.toml`），DeepSeek + `api_key = "your-api-key"`，启动后登录 WebUI 后台或编辑文件填写即可。若显式传入兼容参数 `--provider/--api-key/--model/--base-url` 则按对应预设生成：
+
+### WebUI 一站式添加供应商（推荐）
+
+登录 WebUI 后打开控制面 **「模型与供应商」**（`/control/models`，需要 `ai` / `config` / `admin` 权限或 root），点击「添加供应商」即可按向导完成：
+
+1. **选择预设**：内置 DeepSeek、OpenAI、Anthropic（原生协议 + prompt caching）、Google Gemini、OpenRouter、SiliconFlow、Ollama（本地无需 Key）、Moonshot/Kimi、智谱 GLM、通义千问 DashScope、Groq、Mistral、xAI Grok、自定义 OpenAI 兼容，自动填充 Base URL / `client_type` / 鉴权方式等，可随时修改；
+2. **填写密钥**：支持一次粘贴多行 `api_keys`（自动 trim/去重），多 Key 会自动轮换与按 `key_cooldown` 冷却；已保存密钥只显示掩码和数量，不会回显完整 Key，掩码也不会覆盖真实 Key；编辑时可留空保留旧 Key 或勾选「清空已保存密钥」后替换；
+3. **测试并拉取模型**：保存前即可调用 `POST /api/model/providers/test` 测试连通性并获取模型列表（支持复测已保存但未重新输入 Key 的供应商），显示延迟/模型数和错误信息（错误会脱敏）；
+4. **选择模型并绑定角色**：勾选要添加的模型（可手动输入模型 ID），设置默认主模型并默认绑定 `planner / replyer / utils / fast_model`（可改）；页面还提供模型列表与 12 个任务角色绑定（策略、温度、`max_tokens`、`hard_timeout`、`first_token_timeout`）的独立编辑；
+5. **保存即生效**：`POST /api/model/providers` 原子写入 `model_config.toml`（临时文件 + fsync + rename，权限 0600）并通过运行时桥接热重载 LLM 管理器，无需重启；也支持在页面点击「重新加载配置」重新读取磁盘文件。
+
+控制面 API（均挂 `PermAI` 权限）：
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/model/config` | 读取当前模型配置可编辑视图（`providers` / `models` / `tasks` / `stats`，密钥仅 `has_api_key` / `key_count` / `key_masks`） |
+| `GET /api/model/presets` | 内置供应商预设（供前端向导使用，不联网） |
+| `POST /api/model/providers/test` | 测试连通性并拉取模型列表（不落盘；未提供新 Key 且同名已保存时复用已保存 Key） |
+| `POST /api/model/providers` | 原子 upsert 供应商 + 可选模型 + 可选任务绑定（支持 `models` / `bind_tasks` / `bind_primary_model`），保存并热重载 |
+| `DELETE /api/model/providers/{name}` | 删除供应商及其模型并解除任务引用（至少保留一个供应商） |
+| `POST /api/model/models`、`DELETE /api/model/models/{name}` | 单个模型 upsert / 删除（删除时清理任务引用） |
+| `PUT /api/model/tasks/{task}` | 更新任务绑定（`model_list` / `max_tokens` / `temperature` / `selection_strategy` / `hard_timeout` / `first_token_timeout`） |
+| `POST /api/model/reload` | 重新从磁盘读取 `model_config.toml` 并热重载，返回最新配置 |
+
+> 旧的「AI 服务」（`/system/ai`）页面管理的是插件级 AI 实例；`model_config.toml` 的供应商 / 模型 / 任务角色请使用 `/control/models`。保存时若运行时热重载失败，配置仍已写入磁盘，响应会带 `reload_error`，文件监视器或「重新加载配置」仍可使其生效。
+
+CLI 兼容参数按对应预设生成：
 
 ```toml
 [[api_providers]]
@@ -76,6 +103,10 @@ model_list = ["deepseek-chat"]
 | `siliconflow` | `https://api.siliconflow.cn/v1` | `deepseek-ai/DeepSeek-V3` | 是 |
 | `ollama` | `http://127.0.0.1:11434/v1` | `qwen2.5:7b` | 否（`auth_type = "none"`） |
 | `custom` | 自定义 | 自定义 | 是 |
+| `anthropic`（WebUI 预设） | `https://api.anthropic.com` | `claude-sonnet-4-5` | 是（`client_type = "anthropic"`，`x-api-key`） |
+| `gemini`（WebUI 预设） | `https://generativelanguage.googleapis.com/v1beta` | `gemini-2.5-flash` | 是（`client_type = "gemini"`） |
+
+> WebUI 向导使用的完整预设列表还包含 Moonshot/Kimi、智谱 GLM、通义千问 DashScope、Groq、Mistral、xAI Grok 等，详见 `GET /api/model/presets`。
 
 > 可选模型/任务档位（`model_task_config.*`）与原版配置保持兼容；只填一个模型时，未显式配置的任务会按回退规则复用它。
 

@@ -431,6 +431,14 @@ func (r *Runtime) Review(ctx context.Context, sessionID, focus string) (string, 
 	return result, nil
 }
 
+// ReloadModelConfig 重新读取 model_config.toml 并热重载 LLM 管理器。
+func (r *Runtime) ReloadModelConfig() error {
+	if err := r.checkAlive(); err != nil {
+		return err
+	}
+	return r.sys.ReloadModelConfig()
+}
+
 // Status 返回内核运行状态。
 func (r *Runtime) Status() Status {
 	if r == nil {

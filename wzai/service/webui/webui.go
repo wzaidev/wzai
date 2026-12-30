@@ -177,6 +177,9 @@ type RuntimeBridge struct {
 	RevokePluginPermissions func(name string, perms []string, actor string) error
 	// ReloadExternalPlugins rescans external plugins and loads newly-approved ones.
 	ReloadExternalPlugins func() error
+	// ReloadModelConfig re-reads model_config.toml and hot-reloads the LLM manager.
+	// Nil means the file watcher (if any) will pick up changes instead.
+	ReloadModelConfig func() error
 	// CWD returns the deployment root directory (for market state/files).
 	CWD func() string
 	// ExternalDir returns the absolute directory runtime scans for external plugins.
@@ -828,6 +831,17 @@ func (s *Service) Routes() []Route {
 		{"POST /api/ai/instances", PermAI, "新增/更新 AI 实例", s.apiAICreateInstance, false, false},
 		{"DELETE /api/ai/instances/{id}", PermAI, "删除 AI 实例", s.apiAIRemoveInstance, false, false},
 		{"POST /api/ai/roles", PermAI, "绑定角色到实例", s.apiAIBindRole, false, false},
+
+		// ---- model providers / models / task bindings (model_config.toml) ----
+		{"GET /api/model/config", PermAI, "读取模型配置（密钥仅掩码）", s.apiModelConfig, false, false},
+		{"GET /api/model/presets", PermAI, "内置模型供应商预设", s.apiModelPresets, false, false},
+		{"POST /api/model/providers/test", PermAI, "测试模型供应商并拉取模型列表", s.apiModelProviderTest, false, false},
+		{"POST /api/model/providers", PermAI, "新增/更新模型供应商（原子保存并热重载）", s.apiModelProviderUpsert, false, false},
+		{"DELETE /api/model/providers/{name}", PermAI, "删除模型供应商及其模型", s.apiModelProviderDelete, false, false},
+		{"POST /api/model/models", PermAI, "新增/更新单个模型", s.apiModelModelUpsert, false, false},
+		{"DELETE /api/model/models/{name}", PermAI, "删除单个模型", s.apiModelModelDelete, false, false},
+		{"PUT /api/model/tasks/{task}", PermAI, "更新模型任务绑定", s.apiModelTaskUpdate, false, false},
+		{"POST /api/model/reload", PermAI, "重新读取模型配置并热重载", s.apiModelReload, false, false},
 
 		// ---- framework ----
 		{"GET /api/framework/config", PermFramework, "读取框架配置", s.apiFrameworkConfig, false, false},

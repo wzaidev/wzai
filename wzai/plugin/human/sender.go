@@ -148,6 +148,14 @@ func (s *Service) AddAgentOperator(agentID uint, platform, userID string) {
 	s.Runtime.AddAgentOperator(agentID, platform, userID)
 }
 
+// ReloadModelConfig 重新读取 model_config.toml 并热重载运行的 LLM 管理器。
+func (s *Service) ReloadModelConfig() error {
+	if s == nil || s.Runtime == nil {
+		return fmt.Errorf("human: 服务未就绪")
+	}
+	return s.Runtime.ReloadModelConfig()
+}
+
 // Runtime 返回底层内核（高级用法）。
 func (s *Service) Agent() *humanagent.Runtime {
 	if s == nil {
