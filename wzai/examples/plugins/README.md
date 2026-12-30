@@ -173,6 +173,114 @@ Event field mapping notes (accepted by `dispatchEvent`):
 - `action: "bot_disconnected"` removes the bot and triggers
   `bot:disconnected`; `action: "log"` accepts `level` and `msg`.
 
+## Ordinary external plugins: async `plugin.poll` and host results
+
+Regular external plugins (`kind` omitted or `"plugin"`) get the same two-way
+polling bridge as adapters when the host has no synchronous host-call entry
+point (`host_api.call_fn == 0`, e.g. `CGO_ENABLED=0` builds).
+
+Protocol:
+
+- Host -> plugin method: `plugin.poll`, payload is `{}` when there are no
+  pending host-call results, otherwise:
+  ```json
+  {"responses":[
+    {"id":"req1","result":{"version":"wzai"},"error":""}
+  ]}
+  ```
+- Plugin response: the standard envelope, optionally carrying `host` calls:
+  ```json
+  {"result":"ok","host":[
+    {"id":"req2","method":"host.api","payload":{"action":"get_status"}}
+  ]}
+  ```
+- Host-call result capture: every host call in a response `host` array (and
+  from the synchronous `host.call` fallback) that has a non-empty `id` is
+  executed normally and its result (`RPCResponse.Result` raw JSON, or `error`)
+  is queued for that handle. On the next `plugin.poll` the queued entries are
+  sent in `responses` and the queue is cleared. Calls with an empty `id` are
+  not queued. At most 256 newest results are retained if the plugin never
+  polls. This works for `event.dispatch`, `plugin.setup`, `plugin.poll` and
+  other responses.
+- Polling defaults to every 50 ms with a 2 s per-call timeout. Configure per
+  plugin under `external.<name>.config`: `poll_interval_ms` (e.g. `20`) or
+  `poll_interval` (e.g. `"20ms"`), timeout `poll_timeout_ms` / `poll_timeout`,
+  and disable with `poll: false`. An empty queue returns `{}`; do not block
+  inside `plugin.poll`.
+- Legacy plugins without `plugin.poll` reply with
+  `{"error":"unknown method"}` (or `unsupported` / `not implemented`); the
+  host stops polling quietly after one attempt and logs at debug level.
+- Lifecycle: `plugin.poll` and `event.dispatch` are serialized so the native
+  plugin is never entered concurrently. On cleanup/Stop the host stops and
+  waits for the poll goroutine before `plugin.shutdown` and unload.
+- `plugin.register` may return `"priority": <number>` (lower runs earlier;
+  default 100). A non-zero `external.<name>.priority` in config overrides it.
+
+### Event dispatch result and stop propagation
+
+Ordinary plugin `event.dispatch` responses may return `result` as
+`{"handled":true}` (or `{"stop":true}`). When the host sees `handled: true` or
+top-level `stop: true` in the unwrapped result, it marks the event stopped
+(`Event.Stop()`), and the event bus does not run later priority/route groups.
+Handlers already running in the same group are not cancelled. Batched `host`
+calls in the same response still execute. The serialized event sent to plugins
+includes `quote_id` as well as reply segments inside `message.segments`.
+
+## New basic host methods (ordinary plugins)
+
+These methods require no sensitive permission (legacy plugins without
+`permissions` can call them). They are served through the normal `host` array
+and `host.call` paths:
+
+### `host.screenshot`
+
+Payload:
+
+```json
+{"html":"<html>...</html>","width":800,"height":600,"full_page":true,
+ "type":"png|jpeg","quality":90,"wait_until":"load|networkidle","timeout_seconds":30}
+```
+
+`html` must be non-empty and at most 2 MiB. Calls the runtime `screenshot`
+service with a timeout defaulting to 30 s (max 120 s), reads the generated
+image, deletes the temporary file, and returns base64 bytes — never a local
+path:
+
+```json
+{"data":"<base64>","mime":"image/png (or image/jpeg)","size":12345}
+```
+
+Errors (validation, missing service, backend failure) are returned as a
+truncated `error` string. No screenshot service responds with
+`screenshot service unavailable`.
+
+### `host.api`
+
+Payload:
+
+```json
+{"adapter":"onebotv11","bot_id":"12345","action":"set_group_ban",
+ "params":{"group_id":1,"user_id":2,"duration":60}}
+```
+
+`adapter` and `bot_id` may be empty to use the same bot lookup as `host.reply`.
+`action` is required and `params` defaults to `{}`. The host calls the bot's
+`SendAPI(action, params, &out)` and returns the adapter API data JSON directly
+as `result` (or `null` if the adapter returned no data). Adapter errors become
+`error`.
+
+### `host.runtimeInfo`
+
+Payload is ignored. Returns non-sensitive runtime metadata:
+
+```json
+{"version":"wzai","uptime_seconds":123.4,"started_at":1700000000,
+ "bots":[{"bot_id":"12345","adapter":"onebotv11","nickname":"Bot","online":true}],
+ "plugins":[{"name":"echo","version":"1.0.0","external":true,"priority":100}],
+ "plugin_count":1,"external_plugins":1,
+ "adapters":["onebotv11"],"owners":["10001"],"admins":["20002"]}
+```
+
 ## Bundles (multiple adapters in one library)
 
 A single native library can expose multiple logical adapters that share one
@@ -271,8 +379,9 @@ Permission names:
 | `send_message` | basic | `host.reply` / `host.send` |
 | `log` | basic | `host.log` |
 | `config` | basic | `host.getConfig` / `host.getPluginConfig` |
-| `service` | basic | `host.getService` |
-| `adapter` | basic | adapter protocol (`adapter.*`, `adapter.emit`) |
+| `service` | basic | `host.getService` / `host.screenshot` |
+| `adapter` | basic | adapter protocol (`adapter.*`, `adapter.emit`, `host.api`) |
+| — | basic | `host.runtimeInfo` (no permission required) |
 | `terminal` | **sensitive** | `host.exec` / `host.terminal` |
 | `network` | **sensitive** | `host.http` / `host.network` |
 | `filesystem` | **sensitive** | `host.readFile` / `host.writeFile` / `host.fs` |

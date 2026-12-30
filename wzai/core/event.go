@@ -1,5 +1,7 @@
 package core
 
+import "sync"
+
 // Event kinds
 const (
 	KindMessage = "message"
@@ -57,8 +59,25 @@ type Event struct {
 	// DedupBypass disables cross-adapter dedup for this event (route "!" prefix).
 	DedupBypass bool `json:"-"`
 
+	// Stopped marks that a handler requested event propagation to stop (for
+	// example a low-priority external plugin returning handled/stop: true).
+	// It is not serialized so the event wire format stays unchanged.
+	Stopped bool `json:"-"`
+
 	// reply helper bound by runtime
 	replier func(*Event, *Message, bool) (*SentMessage, error)
+}
+
+var eventStopMu sync.Mutex
+
+// Stop marks the event as handled and stops later priority/route groups from
+// running. Handlers already running in the current group are not cancelled.
+func (e *Event) Stop() {
+	if e != nil {
+		eventStopMu.Lock()
+		e.Stopped = true
+		eventStopMu.Unlock()
+	}
 }
 
 // Reply sends a message back to the source of this event.

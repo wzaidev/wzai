@@ -167,6 +167,8 @@ func TestEnvelopeRoundTripWithEveryField(t *testing.T) {
 		MethodPluginRegister, MethodPluginSetup, MethodPluginShutdown,
 		MethodEventDispatch, MethodHostReply, MethodHostSend, MethodHostLog,
 		MethodHostGetConfig, MethodHostGetPluginConfig, MethodHostGetService,
+		MethodHostScreenshot, MethodHostAPI, MethodHostRuntimeInfo,
+		MethodPluginPoll,
 		MethodAdapterValidate, MethodAdapterStart, MethodAdapterStop,
 		MethodAdapterInstances, MethodAdapterSend, MethodAdapterAPI,
 		MethodAdapterEmit,

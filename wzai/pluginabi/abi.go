@@ -16,6 +16,15 @@ const (
 	MethodPluginRegister = "plugin.register"
 	MethodPluginSetup    = "plugin.setup"
 	MethodPluginShutdown = "plugin.shutdown"
+	// MethodPluginPoll drains async plugin -> host traffic for ordinary
+	// external plugins (kind != adapter/bundle). Payload is empty or
+	// {} / {"responses":[...]} where responses acknowledges earlier host
+	// calls returned in a "host" array and carrying a non-empty id. The
+	// response uses the standard envelope:
+	// {"result": ..., "host": [{"id":"...","method":"host.log","payload":{...}}]}
+	// Old plugins may return an "unsupported"/"unknown method" error; the
+	// host then stops polling quietly.
+	MethodPluginPoll = "plugin.poll"
 
 	// Host -> plugin event delivery
 	MethodEventDispatch = "event.dispatch"
@@ -27,6 +36,14 @@ const (
 	MethodHostGetConfig       = "host.getConfig"
 	MethodHostGetPluginConfig = "host.getPluginConfig"
 	MethodHostGetService      = "host.getService"
+	// MethodHostScreenshot renders HTML to PNG/JPEG and returns the image
+	// bytes as base64 (basic capability, associated with service).
+	MethodHostScreenshot = "host.screenshot"
+	// MethodHostAPI invokes a raw adapter bot action (basic capability,
+	// associated with send_message/events).
+	MethodHostAPI = "host.api"
+	// MethodHostRuntimeInfo returns non-sensitive runtime metadata (basic).
+	MethodHostRuntimeInfo = "host.runtimeInfo"
 
 	// Sensitive host capabilities. These are only served when the handle has
 	// been explicitly granted the matching permission.

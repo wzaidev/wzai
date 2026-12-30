@@ -512,10 +512,21 @@ func isPollUnsupportedResult(res json.RawMessage) bool {
 }
 
 func (a *externalAdapter) pollInterval() (time.Duration, bool) {
-	if !adapterPollEnabled(a.cfg) {
+	return pluginPollIntervalFromConfig(a.cfg)
+}
+
+func (a *externalAdapter) pollTimeout() time.Duration {
+	return pluginPollTimeoutFromConfig(a.cfg)
+}
+
+// pluginPollIntervalFromConfig resolves the poll interval for an external
+// plugin/adapter config map. Default 50ms; poll/poll_enabled/enable_poll false
+// or a non-positive interval disables polling.
+func pluginPollIntervalFromConfig(cfg map[string]any) (time.Duration, bool) {
+	if !adapterPollEnabled(cfg) {
 		return 0, false
 	}
-	if v, ok := lookupConfigValue(a.cfg, "poll_interval_ms"); ok {
+	if v, ok := lookupConfigValue(cfg, "poll_interval_ms"); ok {
 		if d, ok := parseConfigDuration(v); ok {
 			if d <= 0 {
 				return 0, false
@@ -526,7 +537,7 @@ func (a *externalAdapter) pollInterval() (time.Duration, bool) {
 			return d, true
 		}
 	}
-	if v, ok := lookupConfigValue(a.cfg, "poll_interval"); ok {
+	if v, ok := lookupConfigValue(cfg, "poll_interval"); ok {
 		if d, ok := parseConfigDuration(v); ok {
 			if d <= 0 {
 				return 0, false
@@ -540,9 +551,9 @@ func (a *externalAdapter) pollInterval() (time.Duration, bool) {
 	return defaultAdapterPollInterval, true
 }
 
-func (a *externalAdapter) pollTimeout() time.Duration {
+func pluginPollTimeoutFromConfig(cfg map[string]any) time.Duration {
 	for _, key := range []string{"poll_timeout_ms", "poll_timeout"} {
-		if v, ok := lookupConfigValue(a.cfg, key); ok {
+		if v, ok := lookupConfigValue(cfg, key); ok {
 			if d, ok := parseConfigDuration(v); ok && d > 0 {
 				if d < time.Millisecond {
 					d = time.Millisecond

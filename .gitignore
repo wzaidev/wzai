@@ -46,6 +46,7 @@ wzai/bin/
 
 # 本地上游参考源码与内部移植笔记（不进入公开仓库）
 /reference/
+/plugins/
 _*_reference.txt
 
 # 环境变量与私密文件

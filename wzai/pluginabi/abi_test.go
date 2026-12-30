@@ -174,7 +174,10 @@ func TestMethodNamesAreDistinct(t *testing.T) {
 		pluginabi.MethodPluginRegister, pluginabi.MethodPluginSetup, pluginabi.MethodPluginShutdown,
 		pluginabi.MethodEventDispatch, pluginabi.MethodHostReply, pluginabi.MethodHostSend,
 		pluginabi.MethodHostLog, pluginabi.MethodHostGetConfig, pluginabi.MethodHostGetPluginConfig,
-		pluginabi.MethodHostGetService, pluginabi.MethodAdapterValidate, pluginabi.MethodAdapterStart,
+		pluginabi.MethodHostGetService, pluginabi.MethodHostScreenshot,
+		pluginabi.MethodHostAPI, pluginabi.MethodHostRuntimeInfo,
+		pluginabi.MethodPluginPoll,
+		pluginabi.MethodAdapterValidate, pluginabi.MethodAdapterStart,
 		pluginabi.MethodAdapterStop, pluginabi.MethodAdapterInstances, pluginabi.MethodAdapterSend,
 		pluginabi.MethodAdapterAPI, pluginabi.MethodAdapterEmit,
 	}

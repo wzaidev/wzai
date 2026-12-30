@@ -1,6 +1,8 @@
 package wzai
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,10 +12,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wzai/wzai/core"
 	"github.com/wzai/wzai/pluginabi"
 	"github.com/wzai/wzai/pluginhost"
+	servicescreenshot "github.com/wzai/wzai/service/screenshot"
 )
 
 // externalPluginPaths remembers the exact library path each registered
@@ -359,6 +363,321 @@ func (r *Runtime) loadExternalPlugins() ([]Plugin, error) {
 	return r.scanExternalPlugins(), nil
 }
 
+const maxPluginPollPendingResponses = 256
+
+// externalPluginState owns one wrapped ordinary external plugin handle: it
+// serializes raw native calls (event.dispatch / plugin.poll / plugin.setup)
+// and buffers host-call results to acknowledge on the next plugin.poll.
+type externalPluginState struct {
+	name   string
+	handle *pluginhost.Handle
+	owner  *Runtime
+
+	// callMu serializes raw calls into the native plugin. Response envelope
+	// processing (which may serve host callbacks) happens after callMu is
+	// released so callbacks cannot self-deadlock the native library.
+	callMu sync.Mutex
+
+	pendingMu sync.Mutex
+	pending   []pluginabi.RPCResponse
+
+	pollMu   sync.Mutex
+	pollStop chan struct{}
+	pollDone chan struct{}
+}
+
+func (s *externalPluginState) logDebug(msg string, args ...any) {
+	if s != nil && s.owner != nil && s.owner.logger != nil {
+		s.owner.logger.Debug(msg, args...)
+	}
+}
+
+func (s *externalPluginState) logWarn(msg string, args ...any) {
+	if s != nil && s.owner != nil && s.owner.logger != nil {
+		s.owner.logger.Warn(msg, args...)
+	}
+}
+
+// recordHostCallResult queues a host-call result for the next plugin.poll.
+// Empty ids and calls beyond the bounded queue are ignored/pruned so the queue
+// cannot grow without limit if a plugin never polls.
+func (s *externalPluginState) recordHostCallResult(req pluginabi.RPCRequest, resp pluginabi.RPCResponse) {
+	if s == nil || req.ID == "" {
+		return
+	}
+	entry := pluginabi.RPCResponse{ID: req.ID, Error: resp.Error}
+	if len(resp.Result) > 0 {
+		entry.Result = append(json.RawMessage(nil), resp.Result...)
+	}
+	s.pendingMu.Lock()
+	s.pending = append(s.pending, entry)
+	if len(s.pending) > maxPluginPollPendingResponses {
+		cut := len(s.pending) - maxPluginPollPendingResponses
+		s.pending = append([]pluginabi.RPCResponse(nil), s.pending[cut:]...)
+	}
+	s.pendingMu.Unlock()
+}
+
+// drainPending atomically takes all queued host-call results.
+func (s *externalPluginState) drainPending() []pluginabi.RPCResponse {
+	if s == nil {
+		return nil
+	}
+	s.pendingMu.Lock()
+	if len(s.pending) == 0 {
+		s.pendingMu.Unlock()
+		return nil
+	}
+	out := s.pending
+	s.pending = nil
+	s.pendingMu.Unlock()
+	return out
+}
+
+// nextPollPayload builds the plugin.poll payload: {} when there are no
+// pending results, otherwise {"responses":[...]}.
+func (s *externalPluginState) nextPollPayload() []byte {
+	pending := s.drainPending()
+	if len(pending) == 0 {
+		return []byte(`{}`)
+	}
+	payload, err := json.Marshal(struct {
+		Responses []pluginabi.RPCResponse `json:"responses"`
+	}{Responses: pending})
+	if err != nil {
+		return []byte(`{}`)
+	}
+	return payload
+}
+
+var errPluginPollAborted = errors.New("plugin poll stopped")
+
+func (s *externalPluginState) invokeRaw(method string, payload []byte) (json.RawMessage, error) {
+	return s.invokeRawAbortable(method, payload, nil)
+}
+
+// invokeRawAbortable serializes a raw native call and aborts before touching
+// the plugin if abort was closed while waiting for the call lock. This keeps
+// an exited poll loop from entering the handle later after teardown.
+func (s *externalPluginState) invokeRawAbortable(method string, payload []byte, abort <-chan struct{}) (json.RawMessage, error) {
+	if s == nil || s.handle == nil {
+		return nil, errors.New("plugin handle unavailable")
+	}
+	if abort != nil {
+		select {
+		case <-abort:
+			return nil, errPluginPollAborted
+		default:
+		}
+	}
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	if abort != nil {
+		select {
+		case <-abort:
+			return nil, errPluginPollAborted
+		default:
+		}
+	}
+	if s.handle.Closed() {
+		return nil, errors.New("plugin closed")
+	}
+	return s.handle.CallPluginRaw(method, payload)
+}
+
+func (s *externalPluginState) process(method string, raw json.RawMessage) (json.RawMessage, error) {
+	if s == nil || s.handle == nil {
+		return nil, errors.New("plugin handle unavailable")
+	}
+	return s.handle.ProcessPluginResponse(method, raw)
+}
+
+// closeHandle shuts down and unloads the handle after serializing with any
+// in-flight raw call. If a timed-out/stuck native call still holds the call
+// lock beyond the bounded wait, shutdown/unload is deferred until that call
+// returns so teardown can never hang forever or enter the library concurrently.
+func (s *externalPluginState) closeHandle() {
+	if s == nil || s.handle == nil {
+		return
+	}
+	handle := s.handle
+	deadline := time.Now().Add(adapterStopCallWait)
+	locked := false
+	for {
+		if s.callMu.TryLock() {
+			locked = true
+			break
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if locked {
+		s.callMu.Unlock()
+		handle.Shutdown()
+		handle.Unload()
+		return
+	}
+	go func() {
+		s.callMu.Lock()
+		s.callMu.Unlock()
+		handle.Shutdown()
+		handle.Unload()
+	}()
+}
+
+// pluginEventResultStops reports whether an event.dispatch result requests
+// propagation to stop (handled:true or stop:true).
+func pluginEventResultStops(res json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(res))
+	if trimmed == "" || trimmed[0] != '{' {
+		return false
+	}
+	var m struct {
+		Handled bool `json:"handled"`
+		Stop    bool `json:"stop"`
+	}
+	if json.Unmarshal(res, &m) != nil {
+		return false
+	}
+	return m.Handled || m.Stop
+}
+
+func (s *externalPluginState) stopPoll() {
+	if s == nil {
+		return
+	}
+	s.pollMu.Lock()
+	stop := s.pollStop
+	done := s.pollDone
+	s.pollStop = nil
+	s.pollDone = nil
+	s.pollMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (s *externalPluginState) startPoll(cfg map[string]any) {
+	if s == nil || s.handle == nil || s.handle.Closed() {
+		return
+	}
+	interval, enabled := pluginPollIntervalFromConfig(cfg)
+	if !enabled {
+		return
+	}
+	timeout := pluginPollTimeoutFromConfig(cfg)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	s.pollMu.Lock()
+	s.pollStop = stop
+	s.pollDone = done
+	s.pollMu.Unlock()
+	go s.pollLoop(interval, timeout, stop, done)
+}
+
+type pluginPollResult struct {
+	raw json.RawMessage
+	err error
+}
+
+func (s *externalPluginState) pollLoop(interval, timeout time.Duration, stop <-chan struct{}, done chan struct{}) {
+	abort := make(chan struct{})
+	var abortOnce sync.Once
+	abortNow := func() { abortOnce.Do(func() { close(abort) }) }
+	defer func() {
+		abortNow()
+		close(done)
+	}()
+	consecutive := 0
+	lastErr := ""
+	wait := interval
+	for {
+		if s.handle == nil || s.handle.Closed() {
+			return
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-stop:
+			stopTimer(timer)
+			return
+		case <-timer.C:
+		}
+		if s.handle == nil || s.handle.Closed() {
+			return
+		}
+		payload := s.nextPollPayload()
+		// The raw native call runs in its own goroutine only so a stuck
+		// plugin.poll can be timed out without blocking the loop. Response
+		// envelope processing happens here after the call returns, so no host
+		// callbacks run after the loop exits.
+		resCh := make(chan pluginPollResult, 1)
+		go func(p []byte) {
+			raw, err := s.invokeRawAbortable(pluginabi.MethodPluginPoll, p, abort)
+			resCh <- pluginPollResult{raw: raw, err: err}
+		}(payload)
+		callTimer := time.NewTimer(timeout)
+		var result pluginPollResult
+		select {
+		case <-stop:
+			stopTimer(callTimer)
+			abortNow()
+			// Give an already in-flight quick call a brief chance to return
+			// before teardown touches the handle; a stuck call is abandoned.
+			drain := time.NewTimer(adapterStopCallWait)
+			select {
+			case <-resCh:
+				stopTimer(drain)
+			case <-drain.C:
+			}
+			return
+		case <-callTimer.C:
+			s.logWarn("external plugin poll timed out; stopping poll loop",
+				"plugin", s.name, "timeout", timeout)
+			return
+		case result = <-resCh:
+			stopTimer(callTimer)
+		}
+		var err error
+		var pollRes json.RawMessage
+		if result.err != nil {
+			err = result.err
+		} else {
+			pollRes, err = s.process(pluginabi.MethodPluginPoll, result.raw)
+		}
+		if err == nil && isPollUnsupportedResult(pollRes) {
+			s.logDebug("external plugin plugin.poll reported unsupported; polling disabled",
+				"plugin", s.name, "result", strings.TrimSpace(string(pollRes)))
+			return
+		}
+		if err != nil {
+			if isPollTerminalError(err) {
+				s.logDebug("external plugin plugin.poll unsupported; polling disabled",
+					"plugin", s.name, "err", err)
+				return
+			}
+			consecutive++
+			msg := err.Error()
+			if consecutive == 1 || msg != lastErr {
+				s.logWarn("external plugin poll failed", "plugin", s.name, "err", err)
+			} else {
+				s.logDebug("external plugin poll failed again",
+					"plugin", s.name, "err", err, "consecutive", consecutive)
+			}
+			lastErr = msg
+			wait = adapterPollBackoff(interval, consecutive)
+			continue
+		}
+		consecutive = 0
+		lastErr = ""
+		wait = interval
+	}
+}
+
 // wrapExternalPlugin adapts a loaded native plugin to the Plugin contract.
 // Events are forwarded to the plugin over JSON-RPC as serialized *core.Event;
 // plugin->host calls (reply/send/log/getConfig/getService) are served here.
@@ -381,9 +700,9 @@ func (r *Runtime) wrapExternalPluginWithPath(info pluginhost.PluginInfo, handle 
 	} else {
 		observePluginPermissions(r.cwd, info.Name, path, "plugin", info.Permissions, "", "")
 	}
-	priority := 0
+	priority := info.Priority
 	if r.cfg != nil && r.cfg.External != nil {
-		if ec, ok := r.cfg.External[info.Name]; ok {
+		if ec, ok := r.cfg.External[info.Name]; ok && ec.Priority != 0 {
 			priority = ec.Priority
 		}
 	}
@@ -470,9 +789,17 @@ func (r *Runtime) wrapExternalPluginWithPath(info pluginhost.PluginInfo, handle 
 			}
 			raw, _ := json.Marshal(sent)
 			return pluginabi.RPCResponse{ID: req.ID, Result: raw}
+		case pluginabi.MethodHostScreenshot:
+			return r.hostScreenshot(req)
+		case pluginabi.MethodHostAPI:
+			return r.hostAPI(req)
+		case pluginabi.MethodHostRuntimeInfo:
+			return r.hostRuntimeInfo(req)
 		}
 		return pluginabi.RPCResponse{ID: req.ID, Error: "unknown method: " + req.Method}
 	})
+	state := &externalPluginState{name: info.Name, handle: handle, owner: r}
+	handle.SetHostCallResultSink(state.recordHostCallResult)
 
 	p.Setup = func(ctx *Context) (func(), error) {
 		// Re-evaluate permissions at setup time so a grant persisted after
@@ -513,20 +840,240 @@ func (r *Runtime) wrapExternalPluginWithPath(info pluginhost.PluginInfo, handle 
 			if err != nil {
 				return
 			}
-			// native plugins are single-threaded: serialize delivery
-			r.extMu.Lock()
-			handle.DispatchEvent(raw)
-			r.extMu.Unlock()
+			rawResp, err := state.invokeRaw(pluginabi.MethodEventDispatch, raw)
+			if err != nil {
+				state.logDebug("external plugin event dispatch failed",
+					"plugin", info.Name, "err", err)
+				return
+			}
+			stopRaw := pluginEventResultStops(rawResp)
+			res, err := state.process(pluginabi.MethodEventDispatch, rawResp)
+			if err != nil {
+				state.logDebug("external plugin event dispatch failed",
+					"plugin", info.Name, "err", err)
+				return
+			}
+			if stopRaw || pluginEventResultStops(res) {
+				ev.Stop()
+			}
 		})
 
+		// After setup succeeds, start draining async plugin -> host traffic
+		// (plugin.poll). Cleanup stops and waits for poll before shutdown/unload.
+		state.startPoll(r.externalConfig(info.Name))
+
 		return func() {
+			state.stopPoll()
 			// Shutdown is delivered once; Unload is idempotent and also calls
 			// Shutdown as a fallback if the handle was never shut down here.
-			handle.Shutdown()
-			handle.Unload()
+			state.closeHandle()
 		}, nil
 	}
 	return p
+}
+
+// hostScreenshot serves host.screenshot: render HTML through the screenshot
+// service and return the image bytes as base64 without exposing the temp path.
+func (r *Runtime) hostScreenshot(req pluginabi.RPCRequest) pluginabi.RPCResponse {
+	var m struct {
+		HTML           string  `json:"html"`
+		Width          int     `json:"width"`
+		Height         int     `json:"height"`
+		FullPage       bool    `json:"full_page"`
+		Type           string  `json:"type"`
+		Quality        int     `json:"quality"`
+		WaitUntil      string  `json:"wait_until"`
+		TimeoutSeconds float64 `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(req.Payload, &m); err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: truncateHostError("host.screenshot: invalid payload: "+err.Error(), 512)}
+	}
+	if strings.TrimSpace(m.HTML) == "" {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "host.screenshot: html is required"}
+	}
+	const maxScreenshotHTML = 2 << 20 // 2 MiB
+	if len(m.HTML) > maxScreenshotHTML {
+		return pluginabi.RPCResponse{ID: req.ID, Error: fmt.Sprintf("host.screenshot: html exceeds %d bytes", maxScreenshotHTML)}
+	}
+	svcAny, ok := r.GetService("screenshot")
+	if !ok || svcAny == nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "screenshot service unavailable"}
+	}
+	svc, ok := svcAny.(*servicescreenshot.Service)
+	if !ok || svc == nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "screenshot service unavailable"}
+	}
+	timeout := 30 * time.Second
+	if m.TimeoutSeconds > 0 {
+		timeout = time.Duration(m.TimeoutSeconds * float64(time.Second))
+		if timeout > 120*time.Second {
+			timeout = 120 * time.Second
+		}
+		if timeout <= 0 {
+			timeout = time.Second
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	path, err := svc.Screenshot(ctx, m.HTML, &servicescreenshot.Options{
+		Width:     m.Width,
+		Height:    m.Height,
+		FullPage:  m.FullPage,
+		Type:      m.Type,
+		Quality:   m.Quality,
+		WaitUntil: m.WaitUntil,
+	})
+	if err != nil {
+		msg := err.Error()
+		if dir := svc.Dir(); dir != "" {
+			msg = strings.ReplaceAll(msg, dir, "<screenshot>")
+		}
+		return pluginabi.RPCResponse{ID: req.ID, Error: truncateHostError("host.screenshot: "+msg, 512)}
+	}
+	defer func() {
+		if path != "" {
+			_ = os.Remove(path)
+		}
+	}()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: truncateHostError("host.screenshot: read result failed: "+err.Error(), 512)}
+	}
+	typ := strings.ToLower(strings.TrimSpace(m.Type))
+	mime := "image/png"
+	if typ == "jpeg" || typ == "jpg" {
+		mime = "image/jpeg"
+	}
+	result, err := json.Marshal(map[string]any{
+		"data": base64.StdEncoding.EncodeToString(data),
+		"mime": mime,
+		"size": len(data),
+	})
+	if err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "host.screenshot: encode result failed"}
+	}
+	return pluginabi.RPCResponse{ID: req.ID, Result: result}
+}
+
+// hostAPI serves host.api: call a raw adapter action on a selected bot and
+// return the adapter API data JSON directly as the response result.
+func (r *Runtime) hostAPI(req pluginabi.RPCRequest) pluginabi.RPCResponse {
+	var m struct {
+		Adapter string         `json:"adapter"`
+		BotID   string         `json:"bot_id"`
+		Action  string         `json:"action"`
+		Params  map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(req.Payload, &m); err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: truncateHostError("host.api: invalid payload: "+err.Error(), 512)}
+	}
+	if strings.TrimSpace(m.Action) == "" {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "host.api: action is required"}
+	}
+	if m.Params == nil {
+		m.Params = map[string]any{}
+	}
+	bot := r.findBot(m.Adapter, m.BotID)
+	if bot == nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "bot not found"}
+	}
+	if bot.SendAPI == nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "bot does not support SendAPI"}
+	}
+	var raw any
+	if err := bot.SendAPI(m.Action, m.Params, &raw); err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: truncateHostError("host.api: "+err.Error(), 512)}
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: truncateHostError("host.api: encode result failed: "+err.Error(), 512)}
+	}
+	if len(data) == 0 {
+		data = json.RawMessage("null")
+	}
+	return pluginabi.RPCResponse{ID: req.ID, Result: data}
+}
+
+// hostRuntimeInfo serves host.runtimeInfo: a non-sensitive snapshot of runtime
+// metadata for external plugins.
+func (r *Runtime) hostRuntimeInfo(req pluginabi.RPCRequest) pluginabi.RPCResponse {
+	bots := make([]map[string]any, 0)
+	for _, b := range r.Bots() {
+		if b == nil {
+			continue
+		}
+		bots = append(bots, map[string]any{
+			"bot_id":   b.ID,
+			"adapter":  b.Adapter,
+			"nickname": b.Nickname,
+			"online":   b.Online,
+		})
+	}
+	plugins := make([]map[string]any, 0)
+	externalCount := 0
+	for _, p := range r.pluginInfos() {
+		if p.External {
+			externalCount++
+		}
+		plugins = append(plugins, map[string]any{
+			"name":     p.Name,
+			"version":  p.Version,
+			"external": p.External,
+			"priority": p.Priority,
+		})
+	}
+	adapters := core.ListAdapterDefinitions()
+	sort.Strings(adapters)
+	if adapters == nil {
+		adapters = []string{}
+	}
+	owners := []any{}
+	admins := []any{}
+	r.mu.Lock()
+	if r.cfg != nil {
+		owners = append(owners, r.cfg.Owners...)
+		admins = append(admins, r.cfg.Admins...)
+	}
+	r.mu.Unlock()
+	info := struct {
+		Version         string           `json:"version"`
+		UptimeSeconds   float64          `json:"uptime_seconds"`
+		StartedAt       int64            `json:"started_at"`
+		Bots            []map[string]any `json:"bots"`
+		Plugins         []map[string]any `json:"plugins"`
+		PluginCount     int              `json:"plugin_count"`
+		ExternalPlugins int              `json:"external_plugins"`
+		Adapters        []string         `json:"adapters"`
+		Owners          []any            `json:"owners"`
+		Admins          []any            `json:"admins"`
+	}{
+		Version:         "wzai",
+		UptimeSeconds:   time.Since(runtimeStart).Seconds(),
+		StartedAt:       runtimeStart.Unix(),
+		Bots:            bots,
+		Plugins:         plugins,
+		PluginCount:     len(plugins),
+		ExternalPlugins: externalCount,
+		Adapters:        adapters,
+		Owners:          owners,
+		Admins:          admins,
+	}
+	raw, err := json.Marshal(info)
+	if err != nil {
+		return pluginabi.RPCResponse{ID: req.ID, Error: "host.runtimeInfo: encode failed"}
+	}
+	return pluginabi.RPCResponse{ID: req.ID, Result: raw}
+}
+
+func truncateHostError(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "..."
 }
 
 // externalConfig returns the per-plugin config map from `external.<name>.config`.
@@ -581,7 +1128,8 @@ func serializeEvent(ev *core.Event) map[string]any {
 		"notice_type": ev.NoticeType, "request_type": ev.RequestType,
 		"operator_id": ev.OperatorID, "flag": ev.Flag, "comment": ev.Comment,
 		"sender": ev.Sender, "is_to_me": ev.IsToMe, "at": ev.At,
-		"routes": ev.Routes,
+		"quote_id": ev.QuoteID,
+		"routes":   ev.Routes,
 	}
 	if ev.Message != nil {
 		m["message"] = ev.Message

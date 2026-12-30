@@ -192,6 +192,9 @@ func (b *EventBus) dispatchHandlers(ev *Event) {
 			}(m.entry)
 		}
 		wg.Wait()
+		if ev.Stopped {
+			break
+		}
 	}
 }
 

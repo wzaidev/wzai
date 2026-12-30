@@ -6,7 +6,8 @@ import "strings"
 //
 // Basic permissions are informational: older plugins that declare no
 // permissions at all keep working with the same non-sensitive host API
-// (events/log/reply/send/getConfig/getPluginConfig/getService).
+// (events/log/reply/send/getConfig/getPluginConfig/getService/screenshot/api/
+// runtimeInfo).
 //
 // Sensitive permissions must be explicitly approved by wzai before they take
 // effect. A plugin that declares a sensitive permission which has not been

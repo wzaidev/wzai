@@ -63,6 +63,10 @@ type PluginInfo struct {
 	// available, sensitive capabilities (terminal/network/filesystem) are
 	// denied by default until explicitly granted by wzai.
 	Permissions []string `json:"permissions,omitempty"`
+	// Priority is the plugin's preferred event-dispatch priority (lower runs
+	// earlier). External config `external.<name>.priority` overrides it when
+	// non-zero. Zero falls back to the framework default (100).
+	Priority int `json:"priority,omitempty"`
 	// Adapters lists the logical adapters exposed when Kind == "bundle".
 	Adapters []BundleAdapterInfo `json:"adapters,omitempty"`
 }
@@ -101,17 +105,18 @@ type HostCallHandler func(req pluginabi.RPCRequest) pluginabi.RPCResponse
 
 // Handle is a live connection to a loaded native plugin.
 type Handle struct {
-	mu           sync.Mutex
-	path         string
-	lib          *nativeLib
-	api          *pluginAPIRaw
-	info         PluginInfo
-	onCall       HostCallHandler
-	closed       atomic.Bool
-	logger       *slog.Logger
-	nextID       atomic.Uint64
-	hostSlot     uint64
-	callPluginFn func(method, payload string) (string, error) // in-memory override
+	mu             sync.Mutex
+	path           string
+	lib            *nativeLib
+	api            *pluginAPIRaw
+	info           PluginInfo
+	onCall         HostCallHandler
+	callResultSink func(req pluginabi.RPCRequest, resp pluginabi.RPCResponse)
+	closed         atomic.Bool
+	logger         *slog.Logger
+	nextID         atomic.Uint64
+	hostSlot       uint64
+	callPluginFn   func(method, payload string) (string, error) // in-memory override
 
 	// Permission state. Basic (non-sensitive) capabilities remain available
 	// for backward compatibility; sensitive capabilities require the matching
@@ -274,6 +279,39 @@ func (x *Handle) SetHostCallHandler(fn HostCallHandler) {
 	x.mu.Lock()
 	x.onCall = fn
 	x.mu.Unlock()
+}
+
+// SetHostCallResultSink installs a callback invoked after every host call
+// executed by this handle (batched "host" arrays, host.call fallback and the
+// cgo trampoline) whose request carries a non-empty id. The sink is invoked
+// without holding the handle lock so it may safely enqueue results or call
+// back into host code.
+func (x *Handle) SetHostCallResultSink(fn func(req pluginabi.RPCRequest, resp pluginabi.RPCResponse)) {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	x.callResultSink = fn
+	x.mu.Unlock()
+}
+
+// notifyHostCallResult delivers an executed host-call result to the sink.
+// Calls with an empty id are ignored so synchronous/stateless calls never grow
+// a response queue.
+func (x *Handle) notifyHostCallResult(req pluginabi.RPCRequest, resp pluginabi.RPCResponse) {
+	if x == nil || req.ID == "" {
+		return
+	}
+	x.mu.Lock()
+	sink := x.callResultSink
+	x.mu.Unlock()
+	if sink == nil {
+		return
+	}
+	func() {
+		defer func() { _ = recover() }()
+		sink(req, resp)
+	}()
 }
 
 // Register performs plugin.register and stores the PluginInfo.
@@ -485,7 +523,18 @@ func (x *Handle) Setup(configJSON json.RawMessage) error {
 
 // DispatchEvent forwards an event to the plugin (synchronous).
 func (x *Handle) DispatchEvent(eventJSON json.RawMessage) {
-	_, _ = x.callPlugin(pluginabi.MethodEventDispatch, string(eventJSON))
+	_, _ = x.DispatchEventResult(eventJSON)
+}
+
+// DispatchEventResult forwards an event to the plugin and returns the
+// unwrapped response "result" (after serving any batched host calls). A
+// non-empty envelope error is returned as an error.
+func (x *Handle) DispatchEventResult(eventJSON json.RawMessage) (json.RawMessage, error) {
+	res, err := x.callPlugin(pluginabi.MethodEventDispatch, string(eventJSON))
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(res), nil
 }
 
 // CallPlugin invokes an arbitrary method on the plugin. Used by the
@@ -846,6 +895,10 @@ func (x *Handle) dispatchHostCall(payload string) (string, error) {
 		}
 		resp = invokeHostCall(fn, req, target.logger, target.pluginName())
 	}
+	if resp.ID == "" {
+		resp.ID = req.ID
+	}
+	target.notifyHostCallResult(req, resp)
 	raw, err := json.Marshal(resp)
 	if err != nil {
 		return "", fmt.Errorf("host.call: encode response: %w", err)
@@ -871,10 +924,14 @@ func (x *Handle) pluginName() string {
 func (x *Handle) serveHostCalls(reqs []pluginabi.RPCRequest) {
 	for _, req := range reqs {
 		if resp, handled := x.builtinHostResponse(req); handled {
+			if resp.ID == "" {
+				resp.ID = req.ID
+			}
 			if resp.Error != "" && x.logger != nil {
 				x.logger.Warn("plugin host call rejected",
 					"plugin", x.pluginName(), "method", req.Method, "err", resp.Error)
 			}
+			x.notifyHostCallResult(req, resp)
 			continue
 		}
 		x.mu.Lock()
@@ -884,7 +941,11 @@ func (x *Handle) serveHostCalls(reqs []pluginabi.RPCRequest) {
 			continue
 		}
 		// 每次调用独立 recover：单个请求出错不影响后续请求。
-		_ = invokeHostCall(fn, req, x.logger, x.pluginName())
+		resp := invokeHostCall(fn, req, x.logger, x.pluginName())
+		if resp.ID == "" {
+			resp.ID = req.ID
+		}
+		x.notifyHostCallResult(req, resp)
 	}
 }
 
@@ -939,6 +1000,10 @@ func hostCall(slot uint64, method, payload string) (out string) {
 		req = pluginabi.RPCRequest{Method: method, Payload: json.RawMessage(payload)}
 	}
 	if resp, handled := x.builtinHostResponse(req); handled {
+		if resp.ID == "" {
+			resp.ID = req.ID
+		}
+		x.notifyHostCallResult(req, resp)
 		raw, _ := json.Marshal(resp)
 		return string(raw)
 	}
@@ -949,6 +1014,10 @@ func hostCall(slot uint64, method, payload string) (out string) {
 		return ""
 	}
 	resp := invokeHostCall(fn, req, x.logger, x.pluginName())
+	if resp.ID == "" {
+		resp.ID = req.ID
+	}
+	x.notifyHostCallResult(req, resp)
 	raw, _ := json.Marshal(resp)
 	return string(raw)
 }
