@@ -411,6 +411,27 @@ func (rt *Runtime) appendUserHistory(text string) {
 	rt.chatHistory = append(rt.chatHistory, msg)
 }
 
+// appendInteractionHistory 把运行中收到的用户补充输入以普通 user 消息追加到历史。
+//
+// 来源标记为 internal（仅用于内部审计/压缩，不会进入 provider payload），
+// 对模型而言它就是一条普通的 user 消息，不加任何前缀或标记。
+func (rt *Runtime) appendInteractionHistory(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	msg := &deferredUserMessage{
+		ContentMessage: wzaiCtx.ContentMessage{
+			VisibleText: text,
+			TS:          time.Now(),
+			SourceKind:  wzaiCtx.SourceInternal,
+		},
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.chatHistory = append(rt.chatHistory, msg)
+}
+
 // lastHistoryRole 返回历史最后一条消息的角色（空表示历史为空）。
 func (rt *Runtime) lastHistoryRole() string {
 	rt.mu.RLock()

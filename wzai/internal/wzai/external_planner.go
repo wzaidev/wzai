@@ -157,10 +157,14 @@ func buildExternalPlannerItems(
 	history []wzaiCtx.Message,
 	pp plannerPrompt,
 ) (items []agent.PlannerItem, historyItemIDs []string) {
+	systemPrompt := pp.system
+	if systemPrompt == "" {
+		systemPrompt = plannerBaseSystemPrompt
+	}
 	items = make([]agent.PlannerItem, 0, len(history)+4)
 	items = append(items, agent.PlannerItem{
 		Role:  llm.RoleSystem,
-		Parts: []llm.Part{llm.TextPart(plannerBaseSystemPrompt)},
+		Parts: []llm.Part{llm.TextPart(systemPrompt)},
 	})
 	for _, msg := range history {
 		if msg == nil {

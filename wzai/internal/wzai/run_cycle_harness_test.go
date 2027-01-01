@@ -21,6 +21,7 @@ package wzai
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -82,15 +83,18 @@ type runCycleFakeModel struct {
 	calls     atomic.Int64
 	mu        sync.Mutex
 	responses []string
+	bodies    []string
 }
 
 // newRunCycleFakeModel 启动一个按脚本响应的假模型服务 ✓。
 func newRunCycleFakeModel(t *testing.T, responses []string) *runCycleFakeModel {
 	t.Helper()
 	m := &runCycleFakeModel{responses: responses}
-	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
 		idx := int(m.calls.Add(1)) - 1
 		m.mu.Lock()
+		m.bodies = append(m.bodies, string(bodyBytes))
 		body := ""
 		switch {
 		case idx < len(m.responses):
@@ -104,6 +108,13 @@ func newRunCycleFakeModel(t *testing.T, responses []string) *runCycleFakeModel {
 	}))
 	t.Cleanup(m.server.Close)
 	return m
+}
+
+// requestBodies 返回按调用顺序记录的请求体。
+func (m *runCycleFakeModel) requestBodies() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.bodies...)
 }
 
 // runCycleToolCallResponse 造一条"带工具调用"的模型响应 ✓。

@@ -128,20 +128,14 @@ func (e *ReasoningEngine) RunCycle(ctx context.Context, pending []*message.Sessi
 
 	// 4. 跑 planner 循环。
 	for {
+		// 回合运行中收到的补充输入在下一个安全点（每轮模型调用前）注入，
+		// 相当于在工具调用回合之间插入普通 user 消息（AmritaCore InteractionInbox）。
+		e.runtime.drainInteractionHistory()
 		if !budget.Consume() {
 			// 预算耗尽：给一次不带工具的宽限调用，让模型至少把结论说出来。
 			e.runtime.log.Warnf("%s 达到最大内部轮数 %d，执行宽限收尾调用", e.runtime.LogPrefix(), MaxInternalRounds)
-			e.runtime.appendSystemHistory(BudgetGraceNotice)
-			resp, err := e.callPlanner(ctx, plannerPrompt, false)
-			if err != nil {
-				return fmt.Errorf("宽限收尾调用失败: %w", err)
-			}
-			text := strings.TrimSpace(resp.Content)
-			if text != "" && !IsRunawayRepetition(text) {
-				e.sendReply(text, replyIntent{SourceMessageID: sourceMessageID})
-			}
-			e.runtime.scheduler.RecordCycleResult("budget_exhausted", false, e.runtime.IsGroupChat(), false)
-			return nil
+			return e.finalAnswerWithoutTools(ctx, plannerPrompt, sourceMessageID,
+				BudgetGraceNotice, "budget_exhausted", "宽限收尾调用失败")
 		}
 		if budget.ShouldWarn() {
 			e.runtime.appendSystemHistory(BudgetWarningNotice)
@@ -150,6 +144,10 @@ func (e *ReasoningEngine) RunCycle(ctx context.Context, pending []*message.Sessi
 		resp, err := e.callPlanner(ctx, plannerPrompt, true)
 		if err != nil {
 			return fmt.Errorf("planner 调用失败: %w", err)
+		}
+		if e.guardLeakResponse(resp) {
+			e.handleLeakBlocked(sourceMessageID, "planner")
+			return nil
 		}
 		// 解析工具调用。
 		toolCalls := parseToolCalls(resp)
@@ -189,15 +187,53 @@ func (e *ReasoningEngine) RunCycle(ctx context.Context, pending []*message.Sessi
 		}
 
 		// 执行工具调用并决定是否停止循环。
-		stop, used, err := e.executeToolCalls(ctx, toolCalls, toolGuard, sourceMessageID)
+		stop, giveUp, used, err := e.executeToolCalls(ctx, toolCalls, toolGuard, sourceMessageID)
 		usedTools = append(usedTools, used...)
 		if err != nil {
 			return err
+		}
+		if giveUp {
+			// 工具循环守卫判定卡死：不再直接静默结束，而是给模型一次
+			// 不带工具的收尾机会（AmritaCore give-up prompt 思路）。
+			return e.finalAnswerWithoutTools(ctx, plannerPrompt, sourceMessageID,
+				ToolLoopGiveUpNotice, "tool_loop_abort", "工具循环收尾调用失败")
 		}
 		if stop {
 			return nil
 		}
 	}
+}
+
+// finalAnswerWithoutTools 注入收尾提示并做一次不带工具模型的调用，
+// 让模型用已有信息给出最终结论；用于预算耗尽与工具循环中止。
+func (e *ReasoningEngine) finalAnswerWithoutTools(
+	ctx context.Context, pp plannerPrompt, sourceMessageID, notice, reason, errLabel string,
+) error {
+	e.runtime.appendSystemHistory(notice)
+	resp, err := e.callPlanner(ctx, pp, false)
+	if err != nil {
+		return fmt.Errorf("%s: %w", errLabel, err)
+	}
+	if e.guardLeakResponse(resp) {
+		e.handleLeakBlocked(sourceMessageID, "final")
+		return nil
+	}
+	text := strings.TrimSpace(resp.Content)
+	if text != "" && !IsRunawayRepetition(text) {
+		e.sendReply(text, replyIntent{SourceMessageID: sourceMessageID})
+	}
+	if reason != "" {
+		e.runtime.scheduler.RecordCycleResult(reason, false, e.runtime.IsGroupChat(), false)
+	}
+	return nil
+}
+
+// handleLeakBlocked 处理系统提示泄漏保护命中的回合：记录、结算调度结果，
+// 并只向用户发送通用兜底回复，泄漏内容不会进入投递或记忆。
+func (e *ReasoningEngine) handleLeakBlocked(sourceMessageID, phase string) {
+	e.runtime.log.Warnf("%s 模型输出包含系统提示泄漏标记，已拦截本回合（%s）", e.runtime.LogPrefix(), phase)
+	e.runtime.scheduler.RecordCycleResult("leak_guard", false, e.runtime.IsGroupChat(), false)
+	_ = e.sendReply(LeakGuardFallbackReply, replyIntent{SourceMessageID: sourceMessageID})
 }
 
 // sendReply 把回复文本真正发送到当前会话。
@@ -227,6 +263,12 @@ func (e *ReasoningEngine) sendReply(text string, intent replyIntent) contracts.D
 		// 让模型知道**为什么没发出去** ✓ —— 否则它会以为是自己没调成功 ⇒ 反复重试 ✗（白烧轮次 ✗）。
 		e.runtime.appendSystemHistory("（本回合已被中断，不再发送回复）")
 		return contracts.DeliveryOutcome{Kind: contracts.DeliverySkipped, Reason: "回合已中断"}
+	}
+
+	// 系统提示泄漏保护：即使走 reply 工具直发，也不允许把隐藏 canary 发出去。
+	if e.runtime.ContainsLeak(text) {
+		e.runtime.log.Warnf("%s 回复包含系统提示泄漏标记，已替换为兜底回复", e.runtime.LogPrefix())
+		text = LeakGuardFallbackReply
 	}
 
 	e.runtime.mu.Lock()
@@ -368,6 +410,8 @@ type plannerPrompt struct {
 	memory string
 	tools  string
 	skills string
+	// system 是带隐藏 canary 的系统提示，整个回合内保持不变。
+	system string
 }
 
 // buildPlannerPrompt 在回合开始时构建注入块。
@@ -376,7 +420,7 @@ func (e *ReasoningEngine) buildPlannerPrompt(ctx context.Context) plannerPrompt 
 	history := e.runtime.chatHistory
 	e.runtime.mu.RUnlock()
 
-	pp := plannerPrompt{}
+	pp := plannerPrompt{system: e.runtime.plannerSystemPrompt()}
 	// 注入长期记忆 + 笔记（启发式召回，对应 memoryinject 语义）。
 	pp.memory = e.buildMemoryInjection(ctx, history)
 	// 注入内置工具清单与使用说明，让模型能真的调用工具。
@@ -407,7 +451,11 @@ func (e *ReasoningEngine) callPlanner(ctx context.Context, pp plannerPrompt, wit
 	history := e.runtime.chatHistory
 	e.runtime.mu.RUnlock()
 
-	messages := buildPlannerMessages(history)
+	systemPrompt := pp.system
+	if systemPrompt == "" {
+		systemPrompt = e.runtime.plannerSystemPrompt()
+	}
+	messages := buildPlannerMessages(history, systemPrompt)
 
 	if pp.memory != "" {
 		messages = append(messages, llm.ContentMessage{
@@ -624,7 +672,7 @@ func (e *ReasoningEngine) syncTurnToMemory(ctx context.Context) {
 	}
 }
 
-// executeToolCalls 执行一轮工具调用，返回是否应停止循环。
+// executeToolCalls 执行一轮工具调用，返回是否应停止循环、是否进入工具循环收尾。
 //
 // 真实执行路径：
 //   - reply / send_emoji：经 contracts.Sender 真正投递到平台；
@@ -633,19 +681,19 @@ func (e *ReasoningEngine) syncTurnToMemory(ctx context.Context) {
 //     委托 runtime 的统一工具执行器，结果作为 tool 消息回传下一轮 planner。
 //
 // 每次执行前先过 ToolLoopGuard：同一工具 + 同一参数连续重复时不重复执行，
-// 而是把“为什么没执行”回传给模型，让它换做法。
+// 而是把“为什么没执行”回传给模型，让它换做法；连续重复超过上限时返回
+// giveUp=true，由调用方做一次无工具的收尾回答。
 func (e *ReasoningEngine) executeToolCalls(
 	ctx context.Context, calls []llmToolCall, guard *ToolLoopGuard, sourceMessageID string,
-) (bool, []string, error) {
-	used := make([]string, 0, len(calls))
+) (stop bool, giveUp bool, used []string, err error) {
+	used = make([]string, 0, len(calls))
 	for _, call := range calls {
 		if guard != nil {
 			allow, notice, abort := guard.Observe(call.Name, call.Args)
 			if !allow {
 				e.runtime.log.Warnf("%s 工具循环守卫拦截 %s: %s", e.runtime.LogPrefix(), call.Name, notice)
 				if abort {
-					e.runtime.scheduler.RecordCycleResult("tool_loop_abort", false, e.runtime.IsGroupChat(), false)
-					return true, used, nil
+					return false, true, used, nil
 				}
 				e.runtime.appendToolResultToHistory(call.Name, notice)
 				continue
@@ -664,7 +712,7 @@ func (e *ReasoningEngine) executeToolCalls(
 			// 退化重复守卫同样覆盖工具回复路径。
 			if IsRunawayRepetition(text) {
 				e.runtime.log.Warnf("%s reply 文本被判定为重复循环，已拦截（长度 %d）", e.runtime.LogPrefix(), len(text))
-				return true, used, nil
+				return true, false, used, nil
 			}
 			// 引用目标 = 模型给的 msg_id —— **只**决定平台上引用哪条消息，
 			// 不参与去重判定（去重键见 replyIntent）。
@@ -681,13 +729,13 @@ func (e *ReasoningEngine) executeToolCalls(
 			if outcome.Kind == contracts.DeliverySent {
 				e.runtime.scheduler.RecordReply()
 			}
-			return true, used, nil
+			return true, false, used, nil
 		case "stop":
 			e.runtime.scheduler.RecordCycleResult("tool_stop_after_execution", IsIdleCycleReason("tool_stop_after_execution"), e.runtime.IsGroupChat(), false)
-			return true, used, nil
+			return true, false, used, nil
 		case "wait":
 			e.runtime.scheduler.RecordCycleResult("tool_pause:wait", IsIdleCycleReason("tool_pause:wait"), e.runtime.IsGroupChat(), false)
-			return true, used, nil
+			return true, false, used, nil
 		default:
 			// 其余工具走统一执行器（内存/笔记/电脑/子代理等），
 			// 结果存入 ToolResultStore 并回灌历史，让 planner 看到结果后继续推理。
@@ -695,7 +743,7 @@ func (e *ReasoningEngine) executeToolCalls(
 			e.runtime.appendToolResultToHistory(call.Name, result)
 		}
 	}
-	return false, used, nil
+	return false, false, used, nil
 }
 
 // firstString 依次取参数里的第一个非空字符串。
@@ -760,9 +808,13 @@ func parseToolCalls(resp *llm.ChatResponse) []llmToolCall {
 }
 
 // buildPlannerMessages 把 wzai 历史转为 llm.ContentMessage 列表。
-func buildPlannerMessages(history []wzaiCtx.Message) []llm.ContentMessage {
+// systemPrompt 为带隐藏 canary 的系统提示；为空时使用基础提示。
+func buildPlannerMessages(history []wzaiCtx.Message, systemPrompt string) []llm.ContentMessage {
+	if strings.TrimSpace(systemPrompt) == "" {
+		systemPrompt = plannerBaseSystemPrompt
+	}
 	out := make([]llm.ContentMessage, 0, len(history)+1)
-	out = append(out, llm.SystemText(plannerBaseSystemPrompt))
+	out = append(out, llm.SystemText(systemPrompt))
 	for _, msg := range history {
 		role := llm.Role(msg.Role())
 		if role == "" {

@@ -13,6 +13,10 @@
 package mcp
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -200,14 +204,26 @@ func BuildClientRuntimeConfig(cfg config.MCPConfig) ClientRuntimeConfig {
 // BuildServerRuntimeConfig 将单个官方 MCP 服务配置转换为运行时配置。
 //
 // 对应 Python 版 build_mcp_server_runtime_config。
+//
+// 支持 URL 简写（对齐 AmritaCore resolve_transport）：
+//   - stdio://["cmd","arg1",...]：解析为 stdio 命令与参数；
+//   - sse://host/path：等价于 sse+http://host/path；
+//   - streamable://host/path：等价于 streamable+http://host/path；
+//   - sse+https://... / streamable+https://...：显式指定协议。
+//
+// 普通 http(s) 或简写 URL 中的 user:pass@ 会从 URL 中剥离，并转换为
+// Authorization: Basic ... 请求头（显式 Authorization 头或 bearer 配置优先）。
 func BuildServerRuntimeConfig(server config.MCPServerItemConfig) ServerRuntimeConfig {
+	transport := trimSpace(server.Transport)
+	command := trimSpace(server.Command)
+	urlValue := trimSpace(server.URL)
 	args := make([]string, len(server.Args))
 	copy(args, server.Args)
 	env := make(map[string]string, len(server.Env))
 	for k, v := range server.Env {
 		env[k] = v
 	}
-	headers := make(map[string]string, len(server.Headers))
+	headers := make(map[string]string, len(server.Headers)+1)
 	for k, v := range server.Headers {
 		headers[k] = v
 	}
@@ -215,13 +231,45 @@ func BuildServerRuntimeConfig(server config.MCPServerItemConfig) ServerRuntimeCo
 	if mode != AuthModeBearer {
 		mode = AuthModeNone
 	}
+
+	if urlValue != "" {
+		parsed, err := parseMCPURLInput(urlValue)
+		if err != nil {
+			log.Warnf("MCP 服务器 '%s' URL 简写解析失败，将按原值使用: %v", trimSpace(server.Name), err)
+		} else {
+			if parsed.Matched {
+				transport = parsed.Transport
+				if parsed.Transport == TransportStdio {
+					command = parsed.Command
+					args = parsed.Args
+					urlValue = ""
+				} else {
+					urlValue = parsed.URL
+				}
+			} else {
+				urlValue = parsed.URL
+			}
+			if parsed.HasUserInfo {
+				applyBasicAuthHeader(headers, parsed.Username, parsed.Password, mode)
+			}
+		}
+	}
+
+	// transport 留空 / auto 且提供了 http(s) URL 时按路径推断：
+	// 以 /sse 结尾按 SSE，其余按 streamable HTTP（与 AmritaCore auto 一致）。
+	if transport == "" || strings.EqualFold(transport, "auto") {
+		if inferred := inferHTTPTransport(urlValue); inferred != "" {
+			transport = inferred
+		}
+	}
+
 	return ServerRuntimeConfig{
 		Name:               trimSpace(server.Name),
-		Transport:          server.Transport,
-		Command:            trimSpace(server.Command),
+		Transport:          transport,
+		Command:            command,
 		Args:               args,
 		Env:                env,
-		URL:                trimSpace(server.URL),
+		URL:                urlValue,
 		Headers:            headers,
 		HTTPTimeoutSeconds: server.HTTPTimeoutSeconds,
 		ReadTimeoutSeconds: server.ReadTimeoutSeconds,
@@ -234,6 +282,117 @@ func BuildServerRuntimeConfig(server config.MCPServerItemConfig) ServerRuntimeCo
 			Exclude: append([]string(nil), server.ToolFilter.Exclude...),
 		},
 	}
+}
+
+// parsedMCPURL 是一次 MCP URL 简写解析的结果。
+type parsedMCPURL struct {
+	Matched     bool
+	Transport   string
+	URL         string
+	Command     string
+	Args        []string
+	Username    string
+	Password    string
+	HasUserInfo bool
+}
+
+// parseMCPURLInput 解析 MCP URL 简写并剥离可能存在的 userinfo。
+//
+// 对无法识别的 scheme 原样返回；stdio:// 载荷非法时返回错误，由调用方
+// 记录告警并回退到原始配置。
+func parseMCPURLInput(raw string) (parsedMCPURL, error) {
+	s := strings.TrimSpace(raw)
+	out := parsedMCPURL{URL: s}
+	idx := strings.Index(s, "://")
+	if idx <= 0 {
+		return out, nil
+	}
+	scheme := strings.ToLower(s[:idx])
+	rest := s[idx+3:]
+
+	switch {
+	case scheme == "stdio":
+		if strings.TrimSpace(rest) == "" {
+			return out, fmt.Errorf(`stdio:// 后必须是 JSON 数组，例如 stdio://["uvx","mcp-server-git"]`)
+		}
+		var cmdList []string
+		if err := json.Unmarshal([]byte(rest), &cmdList); err != nil {
+			return out, fmt.Errorf("stdio:// 载荷不是合法 JSON 字符串数组: %w", err)
+		}
+		if len(cmdList) == 0 || strings.TrimSpace(cmdList[0]) == "" {
+			return out, fmt.Errorf("stdio:// 载荷必须是非空 JSON 字符串数组")
+		}
+		out.Matched = true
+		out.Transport = TransportStdio
+		out.Command = strings.TrimSpace(cmdList[0])
+		out.Args = append([]string(nil), cmdList[1:]...)
+		out.URL = ""
+		return out, nil
+	case scheme == "sse":
+		out.Matched = true
+		out.Transport = TransportSSE
+		out.URL = "http://" + rest
+	case scheme == "streamable":
+		out.Matched = true
+		out.Transport = TransportStreamableHTTP
+		out.URL = "http://" + rest
+	case strings.Contains(scheme, "+"):
+		extra, proto, _ := strings.Cut(scheme, "+")
+		if (extra == "sse" || extra == "streamable") && (proto == "http" || proto == "https") {
+			out.Matched = true
+			if extra == "sse" {
+				out.Transport = TransportSSE
+			} else {
+				out.Transport = TransportStreamableHTTP
+			}
+			out.URL = proto + "://" + rest
+		}
+	}
+
+	if strings.HasPrefix(out.URL, "http://") || strings.HasPrefix(out.URL, "https://") {
+		u, err := url.Parse(out.URL)
+		if err != nil {
+			return out, err
+		}
+		if u.User != nil {
+			out.Username = u.User.Username()
+			out.Password, _ = u.User.Password()
+			out.HasUserInfo = out.Username != "" || out.Password != ""
+			u.User = nil
+			out.URL = u.String()
+		}
+	}
+	return out, nil
+}
+
+// applyBasicAuthHeader 把 URL userinfo 转成 Basic 认证头。
+// 显式 Authorization 头优先；bearer 模式由 BuildHTTPHeaders 覆盖。
+func applyBasicAuthHeader(headers map[string]string, username, password string, mode AuthMode) {
+	if mode == AuthModeBearer || username == "" && password == "" {
+		return
+	}
+	for key := range headers {
+		if strings.EqualFold(key, "authorization") {
+			return
+		}
+	}
+	headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
+}
+
+// inferHTTPTransport 在未显式指定传输时按 URL 路径推断 HTTP 传输类型。
+func inferHTTPTransport(rawURL string) string {
+	lower := strings.ToLower(strings.TrimSpace(rawURL))
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	if strings.HasSuffix(strings.TrimRight(strings.ToLower(u.Path), "/"), "/sse") {
+		return TransportSSE
+	}
+	return TransportStreamableHTTP
 }
 
 // BuildServerRuntimeConfigs 将官方 MCP 配置转换为运行时配置列表。

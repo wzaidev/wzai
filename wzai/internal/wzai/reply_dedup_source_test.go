@@ -286,7 +286,7 @@ func TestSupplementaryReplyStillWorks(t *testing.T) {
 					args["supplement"] = true
 				}
 				// 每个回合一份独立的循环守卫，与 RunCycle 的做法一致。
-				stop, used, err := engine.executeToolCalls(
+				stop, _, used, err := engine.executeToolCalls(
 					stdcontext.Background(),
 					[]llmToolCall{{ID: "call-" + strconv.Itoa(i), Name: "reply", Args: args}},
 					NewToolLoopGuard(0),

@@ -234,6 +234,11 @@ type Runtime struct {
 	// 下一轮开始时合并成一条 "[上一轮工具结果]" 系统消息进入历史。
 	// 绝不中途追加——保护 prompt 缓存与上下文稳定（见 deferred_results.go）。
 	pendingToolResults []pendingToolResult
+	// executionGuard state (AmritaCore cookie guard 思路).
+	leakGuardEnabled bool
+	leakCanary       string
+	// interactionInbox 保存回合运行中收到的补充输入（AmritaCore InteractionInbox 思路）。
+	interactionInbox *turnInteractionInbox
 	// droppedToolResults 记录因队列上限被丢弃的结果条数。
 	droppedToolResults atomic.Int64
 
@@ -273,6 +278,9 @@ func NewRuntime(opts RuntimeOptions) *Runtime {
 		subagentTasks:     NewSubAgentTaskManager(),
 		toolResultStore:   NewToolResultStore(),
 		preparedCompactor: NewPreparedCompactor(),
+		interactionInbox:  newTurnInteractionInbox(),
+		leakGuardEnabled:  true,
+		leakCanary:        newLeakCanary(),
 		toolSearchOptions: normalizeRuntimeToolSearchOptions(opts.ToolSearch),
 		msgQueue:          make(chan *message.SessionMessage, MaxRetainedMessageCacheSize),
 		turnQueue:         make(chan turnSignal, 16),
@@ -1013,7 +1021,25 @@ func (rt *Runtime) Stop() error {
 }
 
 // ingestMessage 入站消息处理：记录到缓存与引用计数器，触发调度。
+//
+// 回合运行期间收到的私聊/群聊提及消息会直接进入交互队列（InteractionInbox），
+// 在下一个安全点注入当前回合；未被消费的部分会在回合结束后回收到消息缓存，
+// 仍按正常调度流程处理，避免丢失。
 func (rt *Runtime) ingestMessage(ctx stdcontext.Context, msg *message.SessionMessage) {
+	if msg == nil {
+		return
+	}
+	if rt.turnBusy.Load() && rt.shouldSteerActiveTurn(msg) {
+		if text := sessionMessageSteeringText(msg); text != "" {
+			if res := rt.offerInteractionWithMessage(text, "im", msg); res.Accepted {
+				rt.mu.Lock()
+				rt.recordQuoteCounterLocked(msg)
+				rt.mu.Unlock()
+				rt.log.Infof("%s 回合进行中，补充输入进入交互队列（%s）", rt.logPrefix, res.Input.ID)
+				return
+			}
+		}
+	}
 	rt.mu.Lock()
 	rt.messageCache = append(rt.messageCache, msg)
 	if len(rt.messageCache) > MaxRetainedMessageCacheSize {
@@ -1027,6 +1053,14 @@ func (rt *Runtime) ingestMessage(ctx stdcontext.Context, msg *message.SessionMes
 		}
 	}
 	// 引用计数器记录
+	rt.recordQuoteCounterLocked(msg)
+	rt.mu.Unlock()
+
+	rt.scheduleMessageTurn()
+}
+
+// recordQuoteCounterLocked 记录入站消息到引用计数器；调用方必须持有 rt.mu。
+func (rt *Runtime) recordQuoteCounterLocked(msg *message.SessionMessage) {
 	senderID := msg.MessageInfo.UserInfo.UserID
 	var receivedAt *time.Time
 	if msg.ReceivedAt != nil {
@@ -1034,9 +1068,23 @@ func (rt *Runtime) ingestMessage(ctx stdcontext.Context, msg *message.SessionMes
 		receivedAt = &t
 	}
 	rt.quoteCounter.Record(msg.MessageID, senderID, msg.Timestamp, receivedAt, msg.IsNotify)
-	rt.mu.Unlock()
+}
 
-	rt.scheduleMessageTurn()
+func sessionMessageSteeringText(msg *message.SessionMessage) string {
+	if msg == nil {
+		return ""
+	}
+	if msg.ProcessedPlainText != nil {
+		if text := strings.TrimSpace(*msg.ProcessedPlainText); text != "" {
+			return text
+		}
+	}
+	// 只有带实际消息内容（RawMessage 组件）时才回退到可见文本；
+	// 完全空白的占位消息不应占用运行中交互队列，仍走正常缓存调度。
+	if msg.RawMessage == nil || len(msg.RawMessage.Components) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(wzaiCtx.BuildSessionMessageVisibleText(msg, nil, true))
 }
 
 // scheduleMessageTurn 调度一次消息触发检查。
@@ -1061,10 +1109,12 @@ func (rt *Runtime) scheduleMessageTurn() {
 func (rt *Runtime) scheduleTurnAsync(runCtx stdcontext.Context, sig turnSignal) {
 	if !rt.turnBusy.CompareAndSwap(false, true) {
 		rt.log.Debugf("%s 推理轮进行中，合并本轮信号", rt.logPrefix)
+		// 当前轮结束后会由 defer 统一回收补充输入并重新调度待处理消息，
+		// 这里清掉 turnScheduled，避免之后的 scheduleMessageTurn 被原子标志挡掉。
+		rt.turnScheduled.Store(false)
 		return
 	}
 	go func() {
-		defer rt.turnBusy.Store(false)
 		// 兜底 panic 恢复：推理轮跑在独立 goroutine 里，
 		// 任何未捕获的 panic 都会**直接终止整个进程**——
 		// 用户看到的是 bot 瞬间消失，而不是这一轮出错。
@@ -1072,6 +1122,15 @@ func (rt *Runtime) scheduleTurnAsync(runCtx stdcontext.Context, sig turnSignal) 
 		defer func() {
 			if r := recover(); r != nil {
 				rt.log.Errorf("%s 推理轮 panic（已隔离，不影响会话）: %v", rt.logPrefix, r)
+			}
+		}()
+		defer func() {
+			rt.turnBusy.Store(false)
+			// 回合结束后回收到未消费的运行中补充消息（带原始 SessionMessage），
+			// 并调度回合期间累积的普通待处理消息。
+			rt.reclaimSteeredMessages()
+			if rt.pendingMessageCount() > 0 {
+				rt.scheduleMessageTurn()
 			}
 		}()
 		rt.handleTurn(runCtx, sig)

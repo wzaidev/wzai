@@ -140,6 +140,37 @@ anthropic_cache = false
 - **Anthropic 原生协议**：`client_type = "anthropic"` 默认 BaseURL `https://api.anthropic.com`（按 `/v1/messages` 拼接，兼容 base_url 带 `/v1` 或完整 `/v1/messages`），默认 `x-api-key` 鉴权与 `anthropic-version: 2023-06-01`（可由 `default_headers` 覆盖，也支持 `auth_type`/`auth_header_name`/`auth_header_prefix`/`default_query`/`organization`）。system 消息合并为顶层 `system`；user/assistant/tool 转为 Anthropic content blocks（text、base64 image、tool_use、tool_result；远程图片 URL 会降级为文本占位）；tools 转为 `{name, description, input_schema}`，`tool_choice` 映射 `auto`/`any`/`tool`；`max_tokens` 缺省为 4096；响应解析 text/thinking/tool_use、`stop_reason`、input/output/cache usage，错误体按 `rate_limit_error`/`overloaded_error`/`authentication_error`/`invalid_request_error` 等映射错误分类，`ListModels` 调 `/v1/models`，`Embed` 明确返回不支持。历史 assistant reasoning/thinking 不回传（缺少原始 signature 会被拒绝）；开启 `prompt_caching` 或 `anthropic_cache` 时会对 system 与最后一条 user 内容加 `cache_control: {"type":"ephemeral"}`。
 - **Think 标签兼容**：响应正文同时支持真实 `</think>` 与旧版 `</response>` 闭合标签，推理内容会抽取到 `Reasoning` 并从 `Content` 剥离。
 
+### MCP 服务器配置与 URL 简写
+
+`[mcp]` 开启后可配置多个 MCP 服务器（`transport` 支持 `stdio` / `streamable_http` / `sse`）：
+
+```toml
+[mcp]
+enable = true
+
+[[mcp.servers]]
+name = "git"
+enabled = true
+transport = "stdio"
+command = "uvx"
+args = ["mcp-server-git"]
+
+[[mcp.servers]]
+name = "legacy-sse"
+enabled = true
+url = "sse://user:pass@example.com:8443/mcp"
+
+[[mcp.servers]]
+name = "streamable"
+enabled = true
+url = "streamable+https://user:pass@mcp.example.com/mcp"
+```
+
+- **URL 简写**：`url` 支持 `stdio://["cmd","arg1",...]`（解析为 stdio 命令与参数）、`sse://host/path`（等价 `sse+http://host/path`）、`streamable://host/path`（等价 `streamable+http://host/path`）以及 `sse+https://...` / `streamable+https://...`；简写会覆盖 `transport` 字段。
+- **自动推断**：未填写 `transport`（或填 `auto`）且提供 `http(s)://` URL 时，路径以 `/sse` 结尾按 `sse`，其余按 `streamable_http`。
+- **Basic Auth**：URL 中的 `user:pass@` 会从 URL 剥离，转换为 `Authorization: Basic ...` 请求头，避免凭据出现在状态/日志中；显式 `headers.Authorization` 或 `authorization.mode = "bearer"` 优先。
+- 仍支持显式 `command`/`args`/`env`、`headers`、`authorization`（`none`/`bearer`）、`http_timeout_seconds`、`read_timeout_seconds` 与 `tool_filter`（`include`/`exclude`）。
+
 ## wzai.yaml
 
 向导默认生成的 `wzai.yaml` 示例（接入方式留空，`adapters: {}`，启动后后台配置）：
